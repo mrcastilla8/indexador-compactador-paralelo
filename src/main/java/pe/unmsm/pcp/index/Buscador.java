@@ -21,10 +21,7 @@ public final class Buscador {
 
     private Buscador() { }
 
-    /**
-     * Busca un ID únicamente en el índice primario y devuelve su offset físico en DAT,
-     * o -1 si no existe.
-     */
+    /** Busca un ID únicamente en el índice primario y devuelve su offset DAT, o -1. */
     public static long buscarOffsetPorId(File archivoIdxId, long generacionDatEsperada,
             long idBuscado) throws IOException {
         if (idBuscado <= 0) {
@@ -33,19 +30,14 @@ public final class Buscador {
         try (RandomAccessFile rafIdx = new RandomAccessFile(archivoIdxId, "r")) {
             ArchivoIndice.Cabecera cab = leerCabeceraCompatible(
                     rafIdx, ArchivoIndice.TIPO_ID, generacionDatEsperada);
-            if (cab.cantidadEntradas == 0) {
-                return -1L;
-            }
-
-            byte[] entrada = new byte[FormatoArchivo.ENTRADA_IDX_ID_BYTES];
-            long izq = 0;
-            long der = cab.cantidadEntradas - 1;
+            byte[] ent = new byte[FormatoArchivo.ENTRADA_IDX_ID_BYTES];
+            long izq = 0, der = cab.cantidadEntradas - 1;
             while (izq <= der) {
                 long medio = izq + ((der - izq) >>> 1);
-                ArchivoIndice.leerEntrada(rafIdx, cab, medio, entrada);
-                long idActual = ArchivoIndice.leerLong(entrada, 0);
+                ArchivoIndice.leerEntrada(rafIdx, cab, medio, ent);
+                long idActual = ArchivoIndice.leerLong(ent, 0);
                 if (idActual == idBuscado) {
-                    return ArchivoIndice.leerLong(entrada, 8);
+                    return ArchivoIndice.leerLong(ent, 8);
                 }
                 if (idActual < idBuscado) {
                     izq = medio + 1;
@@ -57,10 +49,7 @@ public final class Buscador {
         }
     }
 
-    /**
-     * Busca una venta activa por ID. Devuelve null si no existe o si fue eliminada
-     * lógicamente (tombstone) en el archivo DAT.
-     */
+    /** Busca una venta activa por ID. Devuelve null si no existe o está eliminada. */
     public static RegistroLeido buscarPorId(File archivoIdxId, File archivoDat,
             long generacionDatEsperada, long idBuscado, Indexador.LectorDat lectorDat)
             throws IOException {
@@ -74,55 +63,38 @@ public final class Buscador {
         }
     }
 
-    /**
-     * Busca todas las ventas activas con el SKU exacto usando límite inferior por búsqueda
-     * binaria y recorrido consecutivo. Entrega cada coincidencia al receptor.
-     *
-     * @return cantidad de registros activos entregados.
-     */
+    /** Busca ventas activas con SKU exacto (límite inferior binario + recorrido consecutivo). */
     public static long buscarPorSku(File archivoIdxSku, File archivoDat,
             long generacionDatEsperada, String skuBuscado,
             Indexador.LectorDat lectorDat, ReceptorResultado receptor) throws IOException {
-        byte[] claveSku = new byte[FormatoArchivo.SKU_MAX_BYTES];
-        ArchivoIndice.codificarSku(skuBuscado, claveSku, 0);
+        byte[] clave = new byte[FormatoArchivo.SKU_MAX_BYTES];
+        ArchivoIndice.codificarSku(skuBuscado, clave, 0);
 
         try (RandomAccessFile rafIdx = new RandomAccessFile(archivoIdxSku, "r");
              RandomAccessFile rafDat = new RandomAccessFile(archivoDat, "r")) {
             validarGeneracionDat(rafDat, generacionDatEsperada);
             ArchivoIndice.Cabecera cab = leerCabeceraCompatible(
                     rafIdx, ArchivoIndice.TIPO_SKU, generacionDatEsperada);
-            if (cab.cantidadEntradas == 0) {
-                return 0L;
-            }
-
-            byte[] entrada = new byte[FormatoArchivo.ENTRADA_IDX_SKU_BYTES];
-            // Búsqueda binaria del límite inferior (primera entrada con sku >= claveSku)
-            long izq = 0;
-            long der = cab.cantidadEntradas;
+            byte[] ent = new byte[FormatoArchivo.ENTRADA_IDX_SKU_BYTES];
+            long izq = 0, der = cab.cantidadEntradas;
             while (izq < der) {
                 long medio = izq + ((der - izq) >>> 1);
-                ArchivoIndice.leerEntrada(rafIdx, cab, medio, entrada);
-                int cmp = ArchivoIndice.compararBytesSinSigno(
-                        entrada, 0, claveSku, 0, FormatoArchivo.SKU_MAX_BYTES);
-                if (cmp < 0) {
+                ArchivoIndice.leerEntrada(rafIdx, cab, medio, ent);
+                if (ArchivoIndice.compararBytesSinSigno(ent, 0, clave, 0, 32) < 0) {
                     izq = medio + 1;
                 } else {
                     der = medio;
                 }
             }
-
             long encontrados = 0;
             for (long pos = izq; pos < cab.cantidadEntradas; pos++) {
-                ArchivoIndice.leerEntrada(rafIdx, cab, pos, entrada);
-                int cmp = ArchivoIndice.compararBytesSinSigno(
-                        entrada, 0, claveSku, 0, FormatoArchivo.SKU_MAX_BYTES);
-                if (cmp != 0) {
+                ArchivoIndice.leerEntrada(rafIdx, cab, pos, ent);
+                if (ArchivoIndice.compararBytesSinSigno(ent, 0, clave, 0, 32) != 0) {
                     break;
                 }
-                long idIndice = ArchivoIndice.leerLong(entrada, 32);
-                long offsetDat = ArchivoIndice.leerLong(entrada, 40);
-                RegistroLeido leido = leerYValidarRegistro(
-                        rafDat, lectorDat, offsetDat, idIndice, skuBuscado, false, 0L);
+                RegistroLeido leido = leerYValidarRegistro(rafDat, lectorDat,
+                        ArchivoIndice.leerLong(ent, 40), ArchivoIndice.leerLong(ent, 32),
+                        skuBuscado, false, 0L);
                 if (leido != null) {
                     receptor.aceptar(leido);
                     encontrados++;
@@ -140,55 +112,39 @@ public final class Buscador {
                 fechaEpochMillis, fechaEpochMillis, lectorDat, receptor);
     }
 
-    /**
-     * Busca ventas activas en el intervalo inclusivo [fechaDesde, fechaHasta] usando
-     * búsqueda binaria del límite inferior y recorrido consecutivo.
-     *
-     * @return cantidad de registros activos entregados.
-     */
+    /** Busca ventas activas en el intervalo inclusivo [fechaDesde, fechaHasta]. */
     public static long buscarPorRangoFecha(File archivoIdxFecha, File archivoDat,
             long generacionDatEsperada, long fechaDesde, long fechaHasta,
             Indexador.LectorDat lectorDat, ReceptorResultado receptor) throws IOException {
         if (fechaDesde > fechaHasta) {
-            throw new IllegalArgumentException("Intervalo de fechas inválido: "
-                    + fechaDesde + " > " + fechaHasta);
+            throw new IllegalArgumentException("Intervalo inválido: " + fechaDesde + " > " + fechaHasta);
         }
-
         try (RandomAccessFile rafIdx = new RandomAccessFile(archivoIdxFecha, "r");
              RandomAccessFile rafDat = new RandomAccessFile(archivoDat, "r")) {
             validarGeneracionDat(rafDat, generacionDatEsperada);
             ArchivoIndice.Cabecera cab = leerCabeceraCompatible(
                     rafIdx, ArchivoIndice.TIPO_FECHA, generacionDatEsperada);
-            if (cab.cantidadEntradas == 0) {
-                return 0L;
-            }
-
-            byte[] entrada = new byte[FormatoArchivo.ENTRADA_IDX_FECHA_BYTES];
-            // Búsqueda binaria del límite inferior (primera entrada con fecha >= fechaDesde)
-            long izq = 0;
-            long der = cab.cantidadEntradas;
+            byte[] ent = new byte[FormatoArchivo.ENTRADA_IDX_FECHA_BYTES];
+            long izq = 0, der = cab.cantidadEntradas;
             while (izq < der) {
                 long medio = izq + ((der - izq) >>> 1);
-                ArchivoIndice.leerEntrada(rafIdx, cab, medio, entrada);
-                long fechaActual = ArchivoIndice.leerLong(entrada, 0);
-                if (fechaActual < fechaDesde) {
+                ArchivoIndice.leerEntrada(rafIdx, cab, medio, ent);
+                if (ArchivoIndice.leerLong(ent, 0) < fechaDesde) {
                     izq = medio + 1;
                 } else {
                     der = medio;
                 }
             }
-
             long encontrados = 0;
             for (long pos = izq; pos < cab.cantidadEntradas; pos++) {
-                ArchivoIndice.leerEntrada(rafIdx, cab, pos, entrada);
-                long fechaActual = ArchivoIndice.leerLong(entrada, 0);
+                ArchivoIndice.leerEntrada(rafIdx, cab, pos, ent);
+                long fechaActual = ArchivoIndice.leerLong(ent, 0);
                 if (fechaActual > fechaHasta) {
                     break;
                 }
-                long idIndice = ArchivoIndice.leerLong(entrada, 8);
-                long offsetDat = ArchivoIndice.leerLong(entrada, 16);
-                RegistroLeido leido = leerYValidarRegistro(
-                        rafDat, lectorDat, offsetDat, idIndice, null, true, fechaActual);
+                RegistroLeido leido = leerYValidarRegistro(rafDat, lectorDat,
+                        ArchivoIndice.leerLong(ent, 16), ArchivoIndice.leerLong(ent, 8),
+                        null, true, fechaActual);
                 if (leido != null) {
                     receptor.aceptar(leido);
                     encontrados++;
@@ -202,41 +158,35 @@ public final class Buscador {
     private static void validarGeneracionDat(RandomAccessFile rafDat,
             long generacionEsperada) throws IOException {
         if (generacionEsperada < 1) {
-            throw new IllegalArgumentException("Generación DAT esperada inválida: "
-                    + generacionEsperada);
+            throw new IllegalArgumentException("Generación DAT inválida: " + generacionEsperada);
         }
         if (rafDat.length() < FormatoArchivo.CABECERA_DAT_BYTES) {
             throw new IOException("Archivo DAT truncado: " + rafDat.length() + " bytes");
         }
-        byte[] prefijo = new byte[24];
         rafDat.seek(0L);
-        rafDat.readFully(prefijo);
-        for (int i = 0; i < 8; i++) {
-            if (prefijo[i] != MAGIA_DAT[i]) {
-                throw new IOException("Magia de archivo DAT inválida");
-            }
+        byte[] magia = new byte[8];
+        rafDat.readFully(magia);
+        if (ArchivoIndice.compararBytesSinSigno(magia, 0, MAGIA_DAT, 0, 8) != 0
+                || rafDat.readInt() != FormatoArchivo.VERSION
+                || rafDat.readInt() != FormatoArchivo.CABECERA_DAT_BYTES) {
+            throw new IOException("Cabecera de archivo DAT inválida");
         }
-        if (ArchivoIndice.leerInt(prefijo, 8) != FormatoArchivo.VERSION
-                || ArchivoIndice.leerInt(prefijo, 12) != FormatoArchivo.CABECERA_DAT_BYTES) {
-            throw new IOException("Versión o tamaño de cabecera DAT inválido");
-        }
-        long genDat = ArchivoIndice.leerLong(prefijo, 16);
+        long genDat = rafDat.readLong();
         if (genDat != generacionEsperada) {
-            throw new IOException("Generación incompatible en archivo DAT (" + genDat
-                    + ") frente a la esperada (" + generacionEsperada + ")");
+            throw new IOException("Generación DAT incompatible (" + genDat
+                    + " != " + generacionEsperada + ")");
         }
     }
 
     private static ArchivoIndice.Cabecera leerCabeceraCompatible(
             RandomAccessFile rafIdx, int tipo, long generacionDatEsperada) throws IOException {
         if (generacionDatEsperada < 1) {
-            throw new IllegalArgumentException("Generación DAT esperada inválida: "
-                    + generacionDatEsperada);
+            throw new IllegalArgumentException("Generación DAT inválida: " + generacionDatEsperada);
         }
         ArchivoIndice.Cabecera cab = ArchivoIndice.leerYValidarCabecera(rafIdx, tipo);
         if (cab.generacionDat != generacionDatEsperada) {
-            throw new IOException("Generación incompatible entre índice (" + cab.generacionDat
-                    + ") y DAT (" + generacionDatEsperada + ")");
+            throw new IOException("Generación IDX incompatible (" + cab.generacionDat
+                    + " != " + generacionDatEsperada + ")");
         }
         return cab;
     }
@@ -252,25 +202,16 @@ public final class Buscador {
             throw new IOException("Registro DAT inconsistente en offset " + offsetDat);
         }
         RegistroVenta reg = leido.getRegistro();
-        if (reg.getVentaLineaId() != idEsperado) {
-            throw new IOException("ID de registro DAT (" + reg.getVentaLineaId()
-                    + ") no coincide con índice (" + idEsperado + ")");
+        if (reg.getVentaLineaId() != idEsperado
+                || (skuEsperado != null && !skuEsperado.equals(reg.getSku()))
+                || (validarFecha && reg.getFechaEpochMillis() != fechaEsperada)) {
+            throw new IOException("Registro DAT no coincide con índice en offset " + offsetDat);
         }
-        if (skuEsperado != null && !skuEsperado.equals(reg.getSku())) {
-            throw new IOException("SKU de registro DAT (" + reg.getSku()
-                    + ") no coincide con índice (" + skuEsperado + ")");
-        }
-        if (validarFecha && reg.getFechaEpochMillis() != fechaEsperada) {
-            throw new IOException("Fecha de registro DAT (" + reg.getFechaEpochMillis()
-                    + ") no coincide con índice (" + fechaEsperada + ")");
-        }
-
-        byte estado = reg.getEstado();
-        if (estado == FormatoArchivo.ESTADO_ELIMINADO) {
+        if (reg.getEstado() == FormatoArchivo.ESTADO_ELIMINADO) {
             return null;
         }
-        if (estado != FormatoArchivo.ESTADO_ACTIVO) {
-            throw new IOException("Estado de registro DAT inválido: " + estado);
+        if (reg.getEstado() != FormatoArchivo.ESTADO_ACTIVO) {
+            throw new IOException("Estado de registro DAT inválido: " + reg.getEstado());
         }
         return leido;
     }
