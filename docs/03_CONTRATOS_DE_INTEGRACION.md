@@ -1,87 +1,69 @@
-# Contratos de integración entre responsables
+# Contratos mínimos de integración
 
-Este documento define **interfaces previstas**, no indica que las clases ya estén programadas. Los bytes exactos, offsets y tamaños siempre provienen de `01_ESPECIFICACION_TECNICA_INDEX_PACK.md`.
+Este documento fija los tipos compartidos y el intercambio básico entre módulos. Los bytes y offsets son los de [la especificación v1.0](01_ESPECIFICACION_TECNICA_INDEX_PACK.md). Las clases descritas aquí no implementan lectura, indexación, cola, compactación ni recuperación.
 
-## Ubicación de código y pruebas
+## Código y pruebas
 
-```
-src/main/java/pe/unmsm/pcp/{contracts,storage,index,queue,pack,recovery,app,benchmark}/
-src/test/java/pe/unmsm/pcp/{storage,index,queue,pack,recovery,app,integration,benchmark}/
-```
+Código fuente bajo `src/main/java/pe/unmsm/pcp/` y pruebas ejecutables sin dependencias bajo `src/test/java/pe/unmsm/pcp/`.
 
-Sin generadores de dependencia. Inicialmente, cada responsable añadirá clases Java con nombres descriptivos y `main` de pruebas autoejecutables; Marco mantendrá el punto de entrada `pe.unmsm.pcp.app.Main`.
+| Paquete | Responsable | Archivos de su dominio |
+|---|---|---|
+| `contracts` | Marco | Tipos compartidos y pruebas de esos tipos |
+| `storage` | Brickzon | Códec `.dat`, acceso con `RandomAccessFile` y generador |
+| `queue` | Ángel | Persistencia de `tasks.queue`, coordinación y workers |
+| `index` | Poma | Índices `.idx`, ordenamiento externo y búsquedas |
+| `pack`, `recovery` | Aldana | Compactación, generaciones, `CURRENT` y recuperación |
+| `app`, `benchmark` | Marco, en issues posteriores | CLI, integración y mediciones |
 
-## Modelo compartido y convenciones
+Cada integrante modifica su paquete y sus pruebas. Un cambio que afecte otro dominio se coordina mediante un PR de contrato.
 
-- `RegistroVenta`: `long ventaLineaId`, `long fechaEpochMillis`, `int cantidad`, `long totalCentavos`, `String sku`, `String cliente`, `byte estado`. Instancia individual, no colección masiva.
-- `RegistroLeido`: `RegistroVenta registro`, `long offset`, `int recordBytes`.
-- `CabeceraDatos`: versión, generación, total, activos, eliminados.
-- `Tarea`: `taskId`, `parentJobId`, `tipo`, `estado`, `partNumber`, `startOffset`, `endOffset`, `attempt`, contadores de salida, `errorCode`.
-- Tipos y firmas finales se congelan por PR documental de Marco antes de integrar las clases; los ejemplos a continuación son la **API objetivo mínima**.
+## Clases compartidas
 
-### Brickzon: contrato `RecordCodec` / `DataRepository`
+Todas están en `pe.unmsm.pcp.contracts` y contienen una sola instancia o descriptor, nunca colecciones de datos.
 
-```java
-DataHeader readHeader(RandomAccessFile data) throws IOException;
-RecordAtOffset readRecord(RandomAccessFile data, long offset) throws IOException;
-long appendRecord(RandomAccessFile data, SaleRecord record) throws IOException;
-void markDeleted(RandomAccessFile data, long offset) throws IOException;
-long nextRecordOffset(long offset, int recordBytes);
-void generate(Path target, long count, long seed) throws IOException;
-```
+- `RegistroVenta` representa una línea con `ventaLineaId`, `fechaEpochMillis`, `cantidad`, `totalCentavos`, `sku`, `cliente` y `estado`.
+- `RegistroLeido` contiene un `RegistroVenta`, su `offset` físico y `recordBytes`.
+- `FormatoArchivo` contiene tamaños, límites y códigos establecidos para DAT, IDX y cola. No modifica ni codifica esos formatos.
+- `Tarea` es el descriptor de cola: identificadores, tipo y estado, número de parte, rango de offsets, intento, contadores de salida y código de error. Los cuatro bytes reservados de la entrada permanecen cero al persistirla.
 
-Todas las operaciones usan la posición física real y validan UTF-8, longitud, estado, topes, contador, EOF. Una instancia RAF pertenece a un hilo; no compartir descriptores. **No crear índices ni publicar CURRENT.**
+Los objetos usan nombres de campos del contrato y accesores `get...`. Los validadores de valores y la serialización pertenecen al módulo que lee o escribe el formato.
 
-### Poma: contrato `IndexService` / `SearchService`
+## Intercambio principal
 
-```java
-void createSortedSegment(Path data, long start, long end, Path tempPrefix) throws IOException;
-void mergeSegments(Path[] orderedParts, Path indexOutput) throws IOException;
-void buildAllIndices(Path dataGeneration, Path outputDir, int workers) throws IOException;
-RecordAtOffset findId(Path root, long id) throws IOException;
-long findSku(Path root, String sku, RecordConsumer consumer) throws IOException;
-long findDateRange(Path root, long fromMillis, long toMillis, RecordConsumer consumer) throws IOException;
-```
+Las siguientes entradas y salidas fijan responsabilidades, no obligan a crear una clase por operación.
 
-`Path[]` limitado a 8 partes en la coordinación; no listas con 1 millón de claves. La API de compactación puede pedir `buildAllIndices` sobre el `.dat` nuevo dentro del mismo job global. Todos los archivos `.idx` tienen cabecera fija de 32 bytes y entradas de 16/24/48 bytes.
+| Operación | Recibe | Produce o devuelve | Responsable y dependencia |
+|---|---|---|---|
+| `GENERAR` | Ruta, cantidad y semilla | Archivo DAT; genera registro a registro en disco | Brickzon usa `RegistroVenta` |
+| Lectura/escritura DAT | RAF propio, offset o `RegistroVenta` | Cabecera, `RegistroLeido`, siguiente offset o escritura completada | Brickzon; expone a Poma y Aldana |
+| `INDEX` | DAT, segmentos alineados y cantidad de trabajadores | Tres archivos IDX completos y ordenados | Poma lee con Brickzon; coordina tareas persistidas por Ángel |
+| `BUSCAR_ID`, `BUSCAR_SKU`, `BUSCAR_FECHA` | Índices y clave o rango | Cero o más `RegistroLeido`, entregados uno a uno | Poma usa lectura de Brickzon |
+| `ELIMINAR` | ID de venta activa | Estado cambiado en su byte del DAT y contador actualizado | Brickzon, bajo exclusión de mutaciones coordinada por Ángel |
+| `PACK` | DAT y segmentos alineados | Partes de activos y nueva generación DAT más índices | Aldana usa lectura de Brickzon y reconstrucción de índices de Poma |
+| Recuperar/publicar | Repositorio y archivos completos de una generación | Repositorio recuperado o `CURRENT` apuntando a generación validada | Aldana únicamente publica `CURRENT` |
+| Ejecutar trabajo de cola | Tipo, rangos/partes y cantidad de trabajadores | `Tarea` persistida y estado final del trabajo | Ángel; handlers concretos de Poma y Aldana se integran después |
+| CLI y benchmark | Comandos o copias equivalentes de entrada, operación, trabajadores y repeticiones | Código de salida/mensajes o mediciones y CSV | Marco, en issues posteriores |
 
-### Ángel: contrato de coordinación `JobQueue` y `Worker`
+Para búsquedas, Poma expone resultados registro a registro, de forma que el llamador no necesite mantener todas las coincidencias en memoria. `INDEX` y `PACK` publican solo artefactos completos según la especificación. Aldana es el único responsable de publicar `CURRENT`; Poma reconstruye índices, pero no los publica mediante el manifiesto.
 
-```java
-long enqueueJob(byte type, long dataGeneration, int requestedWorkers) throws IOException;
-void startWorkers(int workerCount) throws IOException;
-void awaitJob(long jobId) throws IOException, InterruptedException;
-void requestStop() throws InterruptedException;
-```
+## Compilación y prueba básica
 
-La cola **persiste descriptores** en `tasks.queue`; no persiste el objeto Java completo ni cargas masivas. Límite 1/2/4/8 hilos, control de cierre, `join()`, recuperación de RUNNING a PENDING, exclusión de mutadores. Las tareas internas incluyen rangos y nombre determinista de archivos auxiliares derivados de `taskId` y `partNumber`.
+Requiere JDK 21. Los comandos generan clases en `out/`, excluido de Git. Desde PowerShell, en la raíz del repositorio:
 
-### Aldana: contratos `PackService` / `ManifestManager`
-
-```java
-void packSegment(Path data, long start, long end, Path partOutput) throws IOException;
-void joinParts(Path[] parts, Path finalData) throws IOException;
-Manifest readCurrent(Path repository) throws IOException;
-void publishValidatedGeneration(Path repository, Manifest next) throws IOException;
-void recover(Path repository) throws IOException;
+```powershell
+New-Item -ItemType Directory -Force out | Out-Null
+javac --release 21 -d out (Get-ChildItem -Recurse src/main/java -Filter *.java | ForEach-Object { $_.FullName })
+javac --release 21 -cp out -d out (Get-ChildItem -Recurse src/test/java -Filter *.java | ForEach-Object { $_.FullName })
+java -cp out pe.unmsm.pcp.contracts.PruebaContratos
 ```
 
-Solo este dominio publica `CURRENT`. Debe construir una generación de datos e índices completa antes de publicar. `packSegment` escribe solo activos, sin alterar los offsets de entrada. **No crear algoritmo propio de índices; reutilizar la API de Poma.**
+En Linux/macOS:
 
-### Marco: contrato `App` y benchmark
-
-```java
-int runCli(String[] args);
-BenchmarkResult benchmark(Path repositorySnapshot, byte operation, int[] workers, int repeats);
-void assertEquivalent(Path serialOutput, Path parallelOutput) throws IOException;
+```sh
+mkdir -p out
+javac --release 21 -d out $(find src/main/java -name '*.java')
+javac --release 21 -cp out -d out $(find src/test/java -name '*.java')
+java -cp out pe.unmsm.pcp.contracts.PruebaContratos
 ```
 
-Generación, tiempo y comparación deben trabajar sobre **copias de entrada idénticas por configuración**; `PACK` no se puede comparar reutilizando un repositorio ya compactado.
-
-## Orden de integración y criterios de bloqueo
-
-1. Marco congela firmas compartidas y estructura de proyectos (issue 01).
-2. Brickzon entrega códec y generador; Ángel puede desarrollar cola y sus tests independientes en paralelo.
-3. Poma integra indexación contra el códec estable; Aldana crea PACK con la misma lectura y bloquea publicación hasta que Poma entregue reconstrucción de índices.
-4. Ángel integra handlers concretos de INDEX/PACK; Marco conecta CLI y benchmarks.
-5. Cambios de firma requieren PR `contrato:` revisado por todos los dominios afectados. No romper código ajeno de forma unilateral.
+La prueba confirma construcción y lectura de los tipos compartidos y constantes de tamaño. No representa una prueba del códec ni de los módulos aún no implementados.
