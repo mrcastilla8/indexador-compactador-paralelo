@@ -1,0 +1,21 @@
+# Java, datos, binarios, benchmarks
+*.class
+out/
+build/
+target/
+*.log
+*.tmp
+*.part
+*.dat
+*.idx
+tasks.queue
+CURRENT
+CURRENT.tmp
+repositorio-ventas/
+benchmark_resultados.csv
+*.zip
+.DS_Store
+.idea/
+.vscode/
+.env
+.env.*

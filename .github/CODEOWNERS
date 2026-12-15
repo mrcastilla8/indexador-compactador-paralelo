@@ -1,0 +1,18 @@
+# Propiedad de revisión: no significa autorización para merge sin tests.
+* @mrcastilla8
+/AGENTS.md @mrcastilla8
+/docs/ @mrcastilla8
+/agents/ @mrcastilla8
+/src/main/java/pe/unmsm/pcp/contracts/ @mrcastilla8
+/src/main/java/pe/unmsm/pcp/app/ @mrcastilla8
+/src/main/java/pe/unmsm/pcp/benchmark/ @mrcastilla8
+/src/main/java/pe/unmsm/pcp/storage/ @MarcosBasualdoAle @mrcastilla8
+/src/main/java/pe/unmsm/pcp/index/ @GabrielPGu @mrcastilla8
+/src/main/java/pe/unmsm/pcp/queue/ @luisdem01 @mrcastilla8
+/src/main/java/pe/unmsm/pcp/pack/ @davidAC322 @mrcastilla8
+/src/main/java/pe/unmsm/pcp/recovery/ @davidAC322 @mrcastilla8
+/src/test/java/pe/unmsm/pcp/storage/ @MarcosBasualdoAle @mrcastilla8
+/src/test/java/pe/unmsm/pcp/index/ @GabrielPGu @mrcastilla8
+/src/test/java/pe/unmsm/pcp/queue/ @luisdem01 @mrcastilla8
+/src/test/java/pe/unmsm/pcp/pack/ @davidAC322 @mrcastilla8
+/src/test/java/pe/unmsm/pcp/recovery/ @davidAC322 @mrcastilla8
