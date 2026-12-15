@@ -12,6 +12,7 @@ import pe.unmsm.pcp.contracts.RegistroVenta;
  * de registros activos sobre el archivo .dat, entregando coincidencias una a una.
  */
 public final class Buscador {
+    private static final byte[] MAGIA_DAT = { 'L', 'S', 'D', 'F', 'D', 'A', 'T', '1' };
 
     /** Callback para recibir resultados uno a uno sin acumularlos en memoria. */
     public interface ReceptorResultado {
@@ -63,11 +64,12 @@ public final class Buscador {
     public static RegistroLeido buscarPorId(File archivoIdxId, File archivoDat,
             long generacionDatEsperada, long idBuscado, Indexador.LectorDat lectorDat)
             throws IOException {
-        long offsetDat = buscarOffsetPorId(archivoIdxId, generacionDatEsperada, idBuscado);
-        if (offsetDat < 0) {
-            return null;
-        }
         try (RandomAccessFile rafDat = new RandomAccessFile(archivoDat, "r")) {
+            validarGeneracionDat(rafDat, generacionDatEsperada);
+            long offsetDat = buscarOffsetPorId(archivoIdxId, generacionDatEsperada, idBuscado);
+            if (offsetDat < 0) {
+                return null;
+            }
             return leerYValidarRegistro(rafDat, lectorDat, offsetDat, idBuscado, null, false, 0L);
         }
     }
@@ -86,6 +88,7 @@ public final class Buscador {
 
         try (RandomAccessFile rafIdx = new RandomAccessFile(archivoIdxSku, "r");
              RandomAccessFile rafDat = new RandomAccessFile(archivoDat, "r")) {
+            validarGeneracionDat(rafDat, generacionDatEsperada);
             ArchivoIndice.Cabecera cab = leerCabeceraCompatible(
                     rafIdx, ArchivoIndice.TIPO_SKU, generacionDatEsperada);
             if (cab.cantidadEntradas == 0) {
@@ -153,6 +156,7 @@ public final class Buscador {
 
         try (RandomAccessFile rafIdx = new RandomAccessFile(archivoIdxFecha, "r");
              RandomAccessFile rafDat = new RandomAccessFile(archivoDat, "r")) {
+            validarGeneracionDat(rafDat, generacionDatEsperada);
             ArchivoIndice.Cabecera cab = leerCabeceraCompatible(
                     rafIdx, ArchivoIndice.TIPO_FECHA, generacionDatEsperada);
             if (cab.cantidadEntradas == 0) {
@@ -191,6 +195,35 @@ public final class Buscador {
                 }
             }
             return encontrados;
+        }
+    }
+
+    /** Verifica únicamente magia, versión, tamaño de cabecera y generación del DAT. */
+    private static void validarGeneracionDat(RandomAccessFile rafDat,
+            long generacionEsperada) throws IOException {
+        if (generacionEsperada < 1) {
+            throw new IllegalArgumentException("Generación DAT esperada inválida: "
+                    + generacionEsperada);
+        }
+        if (rafDat.length() < FormatoArchivo.CABECERA_DAT_BYTES) {
+            throw new IOException("Archivo DAT truncado: " + rafDat.length() + " bytes");
+        }
+        byte[] prefijo = new byte[24];
+        rafDat.seek(0L);
+        rafDat.readFully(prefijo);
+        for (int i = 0; i < 8; i++) {
+            if (prefijo[i] != MAGIA_DAT[i]) {
+                throw new IOException("Magia de archivo DAT inválida");
+            }
+        }
+        if (ArchivoIndice.leerInt(prefijo, 8) != FormatoArchivo.VERSION
+                || ArchivoIndice.leerInt(prefijo, 12) != FormatoArchivo.CABECERA_DAT_BYTES) {
+            throw new IOException("Versión o tamaño de cabecera DAT inválido");
+        }
+        long genDat = ArchivoIndice.leerLong(prefijo, 16);
+        if (genDat != generacionEsperada) {
+            throw new IOException("Generación incompatible en archivo DAT (" + genDat
+                    + ") frente a la esperada (" + generacionEsperada + ")");
         }
     }
 

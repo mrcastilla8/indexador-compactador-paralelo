@@ -26,6 +26,7 @@ public class PruebaIndexacion {
             probarCienMilEntradasEnDisco(raizTemp);
             probarParalelismoHilos(raizTemp);
             probarInterrupcionYPropagacionError(raizTemp);
+            probarReintentoFallidoYLimpiezaRonda(raizTemp);
             System.out.println("PruebaIndexacion (Issue #6): OK");
         } finally {
             borrarRecursivo(raizTemp);
@@ -301,6 +302,7 @@ public class PruebaIndexacion {
         File dat = new File(dir, "ventas-par.dat");
         int n = 20_000;
         generarDatEnDisco(dat, 4L, n, 777L, 5); // 20% tombstones (1 de cada 5)
+        verificarCabeceraDatFixture(dat, 20_000L, 16_000L, 4_000L);
 
         int[] configuraciones = { 1, 2, 4, 8 };
         File[] referencia = null;
@@ -352,6 +354,101 @@ public class PruebaIndexacion {
         hilo.join();
         afirmar(errorCapturado[0] instanceof InterruptedException,
                 "Se esperaba InterruptedException ante interrupción");
+    }
+
+    private static void probarReintentoFallidoYLimpiezaRonda(File base) throws Exception {
+        File dir = new File(base, "limpieza");
+        dir.mkdirs();
+
+        // P1-02: reintento fallido tras ejecución exitosa con las mismas rutas de salida
+        File datOk = new File(dir, "ok.dat");
+        escribirCabeceraDatFixture(datOk, 1L);
+        agregarRegistroDatFixture(datOk, new RegistroVenta(
+                1L, 1000L, 1, 100L, "SKU-1", "C1", FormatoArchivo.ESTADO_ACTIVO));
+        verificarCabeceraDatFixture(datOk, 1L, 1L, 0L);
+
+        File segId = new File(dir, "seg-reintento-id.tmp");
+        File segFe = new File(dir, "seg-reintento-fe.tmp");
+        File segSk = new File(dir, "seg-reintento-sk.tmp");
+        Indexador.indexarSegmento(datOk, 64L, datOk.length(), LECTOR_FIXTURE, dir, "ok",
+                segId, segFe, segSk);
+        afirmar(segId.exists() && segFe.exists() && segSk.exists(),
+                "Salidas iniciales deben existir tras ejecución exitosa");
+
+        // Reintento con mismas rutas sobre DAT con ID duplicado -> debe borrar las 3 salidas obsoletas
+        File datMal = new File(dir, "mal.dat");
+        escribirCabeceraDatFixture(datMal, 1L);
+        agregarRegistroDatFixture(datMal, new RegistroVenta(
+                9L, 1000L, 1, 100L, "SKU-1", "C1", FormatoArchivo.ESTADO_ACTIVO));
+        agregarRegistroDatFixture(datMal, new RegistroVenta(
+                9L, 2000L, 1, 200L, "SKU-2", "C2", FormatoArchivo.ESTADO_ACTIVO));
+        boolean falloReintento = false;
+        try {
+            Indexador.indexarSegmento(datMal, 64L, datMal.length(), LECTOR_FIXTURE, dir, "mal",
+                    segId, segFe, segSk);
+        } catch (IOException e) {
+            falloReintento = true;
+        }
+        afirmar(falloReintento, "Reintento con ID duplicado debe fallar");
+        afirmar(!segId.exists() && !segFe.exists() && !segSk.exists(),
+                "P1-02: las tres salidas obsoletas deben eliminarse ante fallo");
+
+        // P2-03 (a): no sobrescribir ni borrar archivo final preexistente
+        File preexistente = new File(dir, "publicado-previo.idx");
+        try (RandomAccessFile raf = new RandomAccessFile(preexistente, "rw")) {
+            raf.writeBytes("INTACTO");
+        }
+        boolean falloPre = false;
+        try {
+            Indexador.fusionarSegmentos(ArchivoIndice.TIPO_ID, new File[0], 1L,
+                    preexistente, dir, "pre");
+        } catch (IOException e) {
+            falloPre = true;
+        }
+        afirmar(falloPre && preexistente.exists() && preexistente.length() == 7L,
+                "P2-03: no debe eliminar ni alterar una salida preexistente");
+
+        // P2-03 (b): fallo a mitad de ronda debe eliminar temporales creados en esa misma ronda
+        File dirRonda = new File(dir, "ronda-fallo");
+        dirRonda.mkdirs();
+        File[] segs = new File[4];
+        long[] idsPorSeg = { 1L, 2L, 3L, 3L }; // (0,1) fusiona OK en tmp; (2,3) falla por duplicado
+        for (int i = 0; i < 4; i++) {
+            File d = new File(dir, "ds-" + i + ".dat");
+            escribirCabeceraDatFixture(d, 1L);
+            agregarRegistroDatFixture(d, new RegistroVenta(
+                    idsPorSeg[i], 1000L + i, 1, 100L, "SKU-R", "C", FormatoArchivo.ESTADO_ACTIVO));
+            segs[i] = new File(dir, "rs-" + i + "-id.tmp");
+            Indexador.indexarSegmento(d, 64L, d.length(), LECTOR_FIXTURE, dir, "rs" + i,
+                    segs[i], new File(dir, "rs-" + i + "-fe.tmp"),
+                    new File(dir, "rs-" + i + "-sk.tmp"));
+        }
+        File salidaNueva = new File(dir, "salida-fallo-ronda.idx");
+        boolean falloRonda = false;
+        try {
+            Indexador.fusionarSegmentos(ArchivoIndice.TIPO_ID, segs, 1L,
+                    salidaNueva, dirRonda, "rf");
+        } catch (IOException e) {
+            falloRonda = true;
+        }
+        File[] restantes = dirRonda.listFiles();
+        afirmar(falloRonda && !salidaNueva.exists()
+                && (restantes == null || restantes.length == 0),
+                "P2-03: temporales de ronda fallida deben eliminarse");
+    }
+
+    static void verificarCabeceraDatFixture(File dat, long espTotal, long espActivos,
+            long espEliminados) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(dat, "r")) {
+            raf.seek(24L);
+            long total = raf.readLong();
+            long activos = raf.readLong();
+            long eliminados = raf.readLong();
+            afirmar(total == espTotal && activos == espActivos && eliminados == espEliminados
+                    && total == activos + eliminados,
+                    "Contadores DAT inválidos: total=" + total + ", activos=" + activos
+                            + ", eliminados=" + eliminados);
+        }
     }
 
     // === Helpers compartidos con PruebaBusquedas (solo en pruebas) ===
@@ -410,6 +507,21 @@ public class PruebaIndexacion {
             raf.write(bSku);
             raf.writeShort(bCli.length);
             raf.write(bCli);
+
+            // Actualizar contadores de cabecera (total, activos, eliminados)
+            raf.seek(24L);
+            long total = raf.readLong() + 1L;
+            long activos = raf.readLong();
+            long eliminados = raf.readLong();
+            if (reg.getEstado() == FormatoArchivo.ESTADO_ACTIVO) {
+                activos++;
+            } else {
+                eliminados++;
+            }
+            raf.seek(24L);
+            raf.writeLong(total);
+            raf.writeLong(activos);
+            raf.writeLong(eliminados);
             return offset;
         }
     }
@@ -417,8 +529,18 @@ public class PruebaIndexacion {
     static void marcarTombstoneFixture(File dat, long offset) throws IOException {
         try (RandomAccessFile raf = new RandomAccessFile(dat, "rw")) {
             raf.seek(offset + 4L);
-            raf.writeByte(FormatoArchivo.ESTADO_ELIMINADO);
-            raf.getFD().sync();
+            byte estadoActual = raf.readByte();
+            if (estadoActual == FormatoArchivo.ESTADO_ACTIVO) {
+                raf.seek(offset + 4L);
+                raf.writeByte(FormatoArchivo.ESTADO_ELIMINADO);
+                raf.seek(32L);
+                long activos = raf.readLong() - 1L;
+                long eliminados = raf.readLong() + 1L;
+                raf.seek(32L);
+                raf.writeLong(activos);
+                raf.writeLong(eliminados);
+                raf.getFD().sync();
+            }
         }
     }
 
@@ -432,6 +554,8 @@ public class PruebaIndexacion {
         while (mcd(paso, n) != 1L) {
             paso++;
         }
+        long activos = 0;
+        long eliminados = 0;
         try (RandomAccessFile raf = new RandomAccessFile(dat, "rw")) {
             raf.seek(FormatoArchivo.CABECERA_DAT_BYTES);
             for (int i = 0; i < n; i++) {
@@ -442,6 +566,11 @@ public class PruebaIndexacion {
                 byte estado = (cadaCuantosEliminar > 0 && (i % cadaCuantosEliminar == 0))
                         ? FormatoArchivo.ESTADO_ELIMINADO
                         : FormatoArchivo.ESTADO_ACTIVO;
+                if (estado == FormatoArchivo.ESTADO_ACTIVO) {
+                    activos++;
+                } else {
+                    eliminados++;
+                }
 
                 byte[] bSku = sku.getBytes(StandardCharsets.US_ASCII);
                 byte[] bCli = cliente.getBytes(StandardCharsets.UTF_8);
@@ -458,6 +587,10 @@ public class PruebaIndexacion {
                 raf.writeShort(bCli.length);
                 raf.write(bCli);
             }
+            raf.seek(24L);
+            raf.writeLong(n);
+            raf.writeLong(activos);
+            raf.writeLong(eliminados);
         }
     }
 

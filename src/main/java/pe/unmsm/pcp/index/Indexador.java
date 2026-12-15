@@ -39,6 +39,7 @@ public final class Indexador {
         File crudoId = new File(dirTemp, prefijoSegmento + "-raw-id.tmp");
         File crudoFecha = new File(dirTemp, prefijoSegmento + "-raw-fecha.tmp");
         File crudoSku = new File(dirTemp, prefijoSegmento + "-raw-sku.tmp");
+        boolean completado = false;
 
         try {
             long activos = extraerSegmentoACrudos(archivoDat, startOffset, endOffset,
@@ -51,11 +52,23 @@ public final class Indexador {
             OrdenamientoExterno.ordenarArchivoCrudo(ArchivoIndice.TIPO_SKU,
                     crudoSku, salidaSegSku, dirTemp, prefijoSegmento + "-sku");
 
+            completado = true;
             return activos;
         } finally {
             crudoId.delete();
             crudoFecha.delete();
             crudoSku.delete();
+            if (!completado) {
+                if (salidaSegId != null) {
+                    salidaSegId.delete();
+                }
+                if (salidaSegFecha != null) {
+                    salidaSegFecha.delete();
+                }
+                if (salidaSegSku != null) {
+                    salidaSegSku.delete();
+                }
+            }
         }
     }
 
@@ -111,26 +124,9 @@ public final class Indexador {
                 }
 
                 if (ArchivoIndice.extraerEntradas(leido, entId, entFecha, entSku)) {
-                    System.arraycopy(entId, 0, bufId, posId, entId.length);
-                    posId += entId.length;
-                    if (posId == capId) {
-                        rafId.write(bufId, 0, posId);
-                        posId = 0;
-                    }
-
-                    System.arraycopy(entFecha, 0, bufFecha, posFecha, entFecha.length);
-                    posFecha += entFecha.length;
-                    if (posFecha == capFecha) {
-                        rafFecha.write(bufFecha, 0, posFecha);
-                        posFecha = 0;
-                    }
-
-                    System.arraycopy(entSku, 0, bufSku, posSku, entSku.length);
-                    posSku += entSku.length;
-                    if (posSku == capSku) {
-                        rafSku.write(bufSku, 0, posSku);
-                        posSku = 0;
-                    }
+                    posId = escribirEnBuffer(rafId, bufId, posId, entId);
+                    posFecha = escribirEnBuffer(rafFecha, bufFecha, posFecha, entFecha);
+                    posSku = escribirEnBuffer(rafSku, bufSku, posSku, entSku);
                     activos++;
                 }
                 offset = siguiente;
@@ -149,9 +145,20 @@ public final class Indexador {
         return activos;
     }
 
+    private static int escribirEnBuffer(RandomAccessFile raf, byte[] buf,
+            int pos, byte[] entrada) throws IOException {
+        System.arraycopy(entrada, 0, buf, pos, entrada.length);
+        pos += entrada.length;
+        if (pos == buf.length) {
+            raf.write(buf, 0, pos);
+            return 0;
+        }
+        return pos;
+    }
+
     /**
      * Fusiona en orden determinista los segmentos ordenados (crudos) y escribe el archivo
-     * .idx final con cabecera de 32 bytes, sincronizado en disco y validado.
+     * .idx final en una ruta nueva (no preexistente), sincronizado en disco y validado.
      */
     public static long fusionarSegmentos(int tipo, File[] segmentosOrdenados,
             long generacionDat, File archivoFinal, File dirTemp, String prefijo)
@@ -159,8 +166,15 @@ public final class Indexador {
         if (segmentosOrdenados == null) {
             throw new IllegalArgumentException("Lista de segmentos nula");
         }
+        if (archivoFinal == null) {
+            throw new IllegalArgumentException("Archivo final nulo");
+        }
         if (generacionDat < 1) {
             throw new IllegalArgumentException("Generación DAT inválida: " + generacionDat);
+        }
+        if (archivoFinal.exists()) {
+            throw new IOException("La ruta de salida ya existe; usar una ruta nueva no publicada: "
+                    + archivoFinal);
         }
         if (!dirTemp.exists() && !dirTemp.mkdirs()) {
             throw new IOException("No se pudo crear directorio temporal: " + dirTemp);
@@ -174,9 +188,13 @@ public final class Indexador {
             esTemporal[i] = false;
         }
 
+        File[] siguientes = null;
+        boolean[] sigTemp = null;
+        boolean archivoFinalCreado = false;
         boolean completado = false;
         try {
             if (actuales.length == 0) {
+                archivoFinalCreado = true;
                 escribirIndiceFinal(tipo, null, 0L, generacionDat, archivoFinal);
                 validarIndice(tipo, archivoFinal, generacionDat);
                 completado = true;
@@ -187,8 +205,8 @@ public final class Indexador {
             while (actuales.length > 1) {
                 OrdenamientoExterno.verificarInterrupcion();
                 int sigLen = (actuales.length + 1) / 2;
-                File[] siguientes = new File[sigLen];
-                boolean[] sigTemp = new boolean[sigLen];
+                siguientes = new File[sigLen];
+                sigTemp = new boolean[sigLen];
 
                 for (int i = 0; i < actuales.length; i += 2) {
                     int idx = i / 2;
@@ -198,13 +216,13 @@ public final class Indexador {
                         long entA = validarLongitudCruda(a, tamEntrada);
                         long entB = validarLongitudCruda(b, tamEntrada);
                         File mezclado = new File(dirTemp, prefijo + "-m" + ronda + "-" + idx + ".tmp");
+                        siguientes[idx] = mezclado;
+                        sigTemp[idx] = true;
                         try (RandomAccessFile rafLimpiar = new RandomAccessFile(mezclado, "rw")) {
                             rafLimpiar.setLength(0L);
                         }
                         OrdenamientoExterno.fusionarRangosOrdenados(tipo,
                                 a, 0L, entA, b, 0L, entB, mezclado, 0L);
-                        siguientes[idx] = mezclado;
-                        sigTemp[idx] = true;
                     } else {
                         siguientes[idx] = actuales[i];
                         sigTemp[idx] = esTemporal[i];
@@ -212,29 +230,36 @@ public final class Indexador {
                     }
                 }
 
-                for (int i = 0; i < actuales.length; i++) {
-                    if (esTemporal[i] && actuales[i] != null) {
-                        actuales[i].delete();
-                    }
-                }
+                borrarTemporales(actuales, esTemporal);
                 actuales = siguientes;
                 esTemporal = sigTemp;
+                siguientes = null;
+                sigTemp = null;
                 ronda++;
             }
 
             long totalEntradas = validarLongitudCruda(actuales[0], tamEntrada);
+            archivoFinalCreado = true;
             escribirIndiceFinal(tipo, actuales[0], totalEntradas, generacionDat, archivoFinal);
             validarIndice(tipo, archivoFinal, generacionDat);
             completado = true;
             return totalEntradas;
         } finally {
-            for (int i = 0; i < actuales.length; i++) {
-                if (esTemporal[i] && actuales[i] != null) {
-                    actuales[i].delete();
-                }
-            }
-            if (!completado && archivoFinal.exists()) {
+            borrarTemporales(actuales, esTemporal);
+            borrarTemporales(siguientes, sigTemp);
+            if (!completado && archivoFinalCreado && archivoFinal.exists()) {
                 archivoFinal.delete();
+            }
+        }
+    }
+
+    private static void borrarTemporales(File[] archivos, boolean[] temporales) {
+        if (archivos == null || temporales == null) {
+            return;
+        }
+        for (int i = 0; i < archivos.length; i++) {
+            if (temporales[i] && archivos[i] != null) {
+                archivos[i].delete();
             }
         }
     }

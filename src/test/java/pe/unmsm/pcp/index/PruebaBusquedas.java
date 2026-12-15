@@ -175,6 +175,7 @@ public class PruebaBusquedas {
 
         // Eliminar lógicamente el registro 101 in situ en DAT SIN reconstruir índices
         PruebaIndexacion.marcarTombstoneFixture(dat, off1);
+        PruebaIndexacion.verificarCabeceraDatFixture(dat, 2L, 1L, 1L);
 
         // Ninguna búsqueda debe devolver el registro 101 eliminado
         PruebaIndexacion.afirmar(Buscador.buscarPorId(idxs[0], dat, 1L, 101L,
@@ -224,6 +225,35 @@ public class PruebaBusquedas {
             falloGen = true;
         }
         PruebaIndexacion.afirmar(falloGen, "Debe rechazar generación incompatible");
+
+        // P1-01: IDX de generación 5 con archivo DAT real de generación 6 (distintas entre sí)
+        File datOtraGen = new File(dir, "ventas-gen6.dat");
+        PruebaIndexacion.escribirCabeceraDatFixture(datOtraGen, 6L);
+        PruebaIndexacion.agregarRegistroDatFixture(datOtraGen, new RegistroVenta(
+                7L, 9000L, 1, 50L, "SKU-E", "C", FormatoArchivo.ESTADO_ACTIVO));
+
+        boolean falloDatGenId = false;
+        try {
+            Buscador.buscarPorId(idxs[0], datOtraGen, 5L, 7L, PruebaIndexacion.LECTOR_FIXTURE);
+        } catch (IOException e) {
+            falloDatGenId = true;
+        }
+        boolean falloDatGenSku = false;
+        try {
+            Buscador.buscarPorSku(idxs[2], datOtraGen, 5L, "SKU-E",
+                    PruebaIndexacion.LECTOR_FIXTURE, contadorReceptor(new long[1]));
+        } catch (IOException e) {
+            falloDatGenSku = true;
+        }
+        boolean falloDatGenFecha = false;
+        try {
+            Buscador.buscarPorFechaExacta(idxs[1], datOtraGen, 5L, 9000L,
+                    PruebaIndexacion.LECTOR_FIXTURE, contadorReceptor(new long[1]));
+        } catch (IOException e) {
+            falloDatGenFecha = true;
+        }
+        PruebaIndexacion.afirmar(falloDatGenId && falloDatGenSku && falloDatGenFecha,
+                "P1-01: debe rechazar IDX gen 5 frente a DAT gen 6 en ID, SKU y fecha");
 
         // Corromper offset en IDX ID para apuntar fuera del DAT
         File idxCorrupto = new File(dir, "corrupto-id.idx");
