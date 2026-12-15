@@ -32,3 +32,13 @@ Si detectas una contradicción, **no improvises** ni cambies el formato. Abre un
 ## Bloqueos
 
 Reportar de forma verificable: acción, error, archivo/ruta, consecuencia y próximo paso. No afirmar que invitaciones están aceptadas si solo están pendientes; no atribuir contenido específico al paper HAL sin leerlo.
+
+## Prácticas originales del profesor
+
+Antes de implementar un módulo, consultar las prácticas originales relevantes en `referencias/profesor/`; aprovechar su estilo y métodos cuando sean aplicables, adaptándolos al formato variable y restricciones del proyecto. No compilar ni ejecutar las prácticas como parte de la aplicación. Son referencias documentales, quedan fuera de `src/` y no se trasladan a los paquetes del producto. Cada integrante debe atender también las advertencias de su `README.md` y los contratos vigentes.
+
+- Marco: revisar `PP_Library.java` como dependencia de ejemplos y orientar la integración solo por los contratos del proyecto.
+- Poma: consultar `DataIndex.java` y `PP_Library.java`; adaptar ideas de acceso/indexación al formato variable y al ordenamiento externo requerido.
+- Brickzon: consultar `Create_RAF.java` y `SO_Tools.java`; adaptar el uso de RAF al formato variable y a un cursor por trabajador.
+- Ángel: consultar `SynchronizedQueue.java`, `MultiThreading_UbiGeo_1.java` y `PP_Library.java`; usar solo ideas aplicables y respetar la cola propia y los `Thread` explícitos.
+- Aldana: consultar `SO_Tools.java` para ideas de acceso físico, verificando siempre offsets y reglas de publicación definidos en los contratos.
