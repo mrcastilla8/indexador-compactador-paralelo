@@ -36,4 +36,4 @@ Código Java previsto bajo `src/main/java/pe/unmsm/pcp/` y pruebas autoejecutabl
 
 ## Colaboración
 
-`main` protegida si la modalidad de GitHub lo permite; una rama por issue y PR, revisión de otro integrante, sin merge por CI fallido. No modificar contratos binarios sin PR de decisión y aprobación de Marco y los dueños afectados.
+`main` protegida con PR obligatorio y cero aprobaciones requeridas; cualquier colaborador con escritura puede fusionar su propio PR. Una revisión de otro integrante es recomendada, sin ser requisito de merge. No modificar contratos binarios sin PR de decisión que documente el impacto y las posiciones de Marco y los dueños afectados.
