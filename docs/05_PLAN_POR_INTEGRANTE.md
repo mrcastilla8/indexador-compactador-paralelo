@@ -42,4 +42,4 @@
 
 ## Definition of Done común
 
-Tests PASS reproducibles; binarios alineados; no dataset masivo en RAM; archivo propio de test; evidencias en PR; revisión por persona diferente y aprobaciones antes de merge; sin cambios fuera de propiedad; resultados medidos, no simulados.
+Tests PASS reproducibles; binarios alineados; no dataset masivo en RAM; archivo propio de test; evidencias en PR; revisión por persona diferente recomendada, sin aprobación obligatoria para merge; cada colaborador con escritura puede fusionar su propio PR; sin cambios fuera de propiedad; resultados medidos, no simulados.
