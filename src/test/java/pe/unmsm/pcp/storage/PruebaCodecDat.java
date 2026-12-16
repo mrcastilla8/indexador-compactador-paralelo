@@ -50,6 +50,11 @@ public class PruebaCodecDat {
             comprobar(CodecDat.leerCabecera(f).equals(actual));
             CodecDat.escribirCabecera(f, c);
             comprobar(CodecDat.validarYReparar(f).equals(actual) && CodecDat.leerCabecera(f).equals(actual));
+            // Corte después de decrementar activos y antes de incrementar eliminados.
+            f.seek(40);
+            f.writeLong(0);
+            rechazar(() -> CodecDat.leerCabecera(f));
+            comprobar(CodecDat.validarYReparar(f).equals(actual) && CodecDat.leerCabecera(f).equals(actual));
 
             for (String sku : new String[]{"", "á", "a", "A".repeat(33)})
                 rechazar(() -> CodecDat.escribir(f, venta(3, sku, "X")));
@@ -66,12 +71,18 @@ public class PruebaCodecDat {
             // Longitud, estado, Lsku, ASCII, Lcliente y UTF-8 del primer registro.
             for (int pos : new int[]{64, 68, 97, 98, 100, 101}) {
                 f.seek(pos);
+                byte original = f.readByte();
+                f.seek(pos);
                 f.writeByte(255);
                 rechazar(() -> CodecDat.leerEn(f, 64));
-                f.seek(64);
-                CodecDat.escribir(f, venta(1, "A", "B"));
+                f.seek(pos);
+                f.writeByte(original);
             }
+            comprobar(CodecDat.leerEn(f, 64).getRegistro().getEstado() == 1);
             f.setLength(424);
+            rechazar(() -> CodecDat.validarYReparar(f));
+            comprobar(CodecDat.leerCabecera(f).equals(actual));
+            f.setLength(102); // Falta todo el segundo registro.
             rechazar(() -> CodecDat.validarYReparar(f));
             comprobar(CodecDat.leerCabecera(f).equals(actual));
             System.out.println("PASS CodecDat: 64 + 38 + 323 = 425 bytes");
