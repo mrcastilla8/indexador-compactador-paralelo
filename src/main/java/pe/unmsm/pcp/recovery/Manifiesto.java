@@ -62,6 +62,10 @@ public record Manifiesto(long generacionDatos, long generacionIndices) {
 
     /** Valida y sincroniza el conjunto antes de sustituir CURRENT bajo la exclusión del llamador. */
     public void publicar(Path repositorio) throws IOException, InterruptedException {
+        publicar(repositorio, () -> { });
+    }
+
+    void publicar(Path repositorio, Runnable antesDelReemplazo) throws IOException, InterruptedException {
         Path actual = repositorio.resolve(CURRENT);
         if (!Files.notExists(actual, NOFOLLOW_LINKS)) {
             Manifiesto previo = leer(repositorio);
@@ -79,74 +83,128 @@ public record Manifiesto(long generacionDatos, long generacionIndices) {
             raf.getFD().sync();
         }
         verificarInterrupcion();
+        antesDelReemplazo.run();
         Files.move(temporal, actual, ATOMIC_MOVE, REPLACE_EXISTING);
     }
 
     private void validar(Path repositorio, boolean recuperando) throws IOException, InterruptedException {
         verificarInterrupcion();
-        try (RandomAccessFile dat = abrir(datos(repositorio), "rw")) {
-            CodecDat.Cabecera cab = recuperando ? CodecDat.validarYReparar(dat) : verificarConteos(dat);
+        try (RandomAccessFile dat = abrir(datos(repositorio), "rw");
+             RandomAccessFile primario = abrir(indice(repositorio, TIPO_ID), recuperando ? "r" : "rw")) {
+            if (recuperando) verificarGeneracionAntesDeReparar(dat);
+            CodecDat.Cabecera cab = recuperando ? CodecDat.validarYReparar(dat) : CodecDat.leerCabecera(dat);
             if (cab.generacion() != generacionDatos) throw new IOException("Generación DAT distinta de CURRENT");
-            long entradas = -1;
-            for (int tipo = TIPO_ID; tipo <= TIPO_SKU; tipo++) {
-                long cantidad = validarIndice(indice(repositorio, tipo), tipo, dat, cab, recuperando);
-                if (entradas >= 0 && entradas != cantidad) throw new IOException("Conteos IDX distintos");
-                entradas = cantidad;
+            var cabPrimaria = leerYValidarCabecera(primario, TIPO_ID);
+            byte[] entradaId = new byte[ENTRADA_IDX_ID_BYTES];
+            validarPrimario(dat, cab, primario, cabPrimaria, entradaId, recuperando);
+            for (int tipo = TIPO_FECHA; tipo <= TIPO_SKU; tipo++) {
+                validarSecundario(indice(repositorio, tipo), tipo, dat, primario, cabPrimaria, entradaId, recuperando);
             }
-            if (!recuperando) dat.getFD().sync();
+            if (!recuperando) {
+                dat.getFD().sync();
+                primario.getFD().sync();
+            }
         }
     }
 
-    private static CodecDat.Cabecera verificarConteos(RandomAccessFile dat)
+    private void verificarGeneracionAntesDeReparar(RandomAccessFile dat) throws IOException {
+        byte[] firma = new byte[8];
+        dat.seek(0);
+        dat.readFully(firma);
+        if (!"LSDFDAT1".equals(new String(firma, US_ASCII)) || dat.readInt() != VERSION
+                || dat.readInt() != CABECERA_DAT_BYTES || dat.readLong() != generacionDatos) {
+            throw new IOException("Cabecera DAT incompatible con la generación " + generacionDatos + " de CURRENT");
+        }
+    }
+
+    private static void validarPrimario(RandomAccessFile dat, CodecDat.Cabecera datos, RandomAccessFile primario,
+            ArchivoIndice.Cabecera cab, byte[] entrada, boolean recuperando)
             throws IOException, InterruptedException {
-        CodecDat.Cabecera cab = CodecDat.leerCabecera(dat);
-        long total = 0, activos = 0, fin = dat.length();
+        long maximo = recuperando ? datos.total() : datos.activos();
+        if (cab.generacionDat != datos.generacion() || cab.cantidadEntradas < datos.activos()
+                || cab.cantidadEntradas > maximo) {
+            throw new IOException("Cabecera del índice primario incompatible con el DAT");
+        }
+        primario.seek(CABECERA_IDX_BYTES);
+        long anterior = 0;
+        for (long i = 0; i < cab.cantidadEntradas; i++) {
+            verificarInterrupcion();
+            primario.readFully(entrada);
+            long id = leerLong(entrada, 0);
+            if (id <= anterior || leerLong(entrada, Long.BYTES) < CABECERA_DAT_BYTES) {
+                throw new IOException("Entrada del índice primario inválida en posición " + i);
+            }
+            anterior = id;
+        }
+
+        long total = 0, activos = 0, enlazados = 0, fin = dat.length();
         for (long offset = CABECERA_DAT_BYTES; offset < fin; total++) {
             verificarInterrupcion();
             var leido = CodecDat.leerEn(dat, offset);
-            if (leido.getRegistro().getEstado() == ESTADO_ACTIVO) activos++;
+            var registro = leido.getRegistro();
+            boolean activo = registro.getEstado() == ESTADO_ACTIVO;
+            if (activo) activos++;
+            if (activo || recuperando) {
+                long id = registro.getVentaLineaId();
+                long referido = buscarOffsetId(primario, cab, entrada, id);
+                if (referido == offset) enlazados++;
+                else if (activo || referido != -1) {
+                    throw new IOException("El índice primario no apunta al offset físico " + offset + " del ID " + id);
+                }
+            }
             offset += leido.getRecordBytes();
         }
-        if (total != cab.total() || activos != cab.activos()) throw new IOException("Conteos DAT incoherentes");
-        return cab;
+        if (total != datos.total() || activos != datos.activos()) throw new IOException("Conteos DAT incoherentes");
+        if (enlazados != cab.cantidadEntradas) throw new IOException("El índice primario contiene entradas ajenas al DAT");
     }
 
-    private static long validarIndice(File archivo, int tipo, RandomAccessFile dat, CodecDat.Cabecera datos,
-            boolean recuperando) throws IOException, InterruptedException {
+    private static long buscarOffsetId(RandomAccessFile primario, ArchivoIndice.Cabecera cab, byte[] entrada, long id)
+            throws IOException {
+        long inicio = 0, fin = cab.cantidadEntradas - 1;
+        while (inicio <= fin) {
+            long medio = inicio + (fin - inicio) / 2;
+            leerEntrada(primario, cab, medio, entrada);
+            long encontrado = leerLong(entrada, 0);
+            if (encontrado == id) return leerLong(entrada, Long.BYTES);
+            if (encontrado < id) inicio = medio + 1;
+            else fin = medio - 1;
+        }
+        return -1;
+    }
+
+    private static void validarSecundario(File archivo, int tipo, RandomAccessFile dat, RandomAccessFile primario,
+            ArchivoIndice.Cabecera cabPrimaria, byte[] entradaId, boolean recuperando)
+            throws IOException, InterruptedException {
         try (RandomAccessFile idx = abrir(archivo, recuperando ? "r" : "rw")) {
-            var cab = ArchivoIndice.leerYValidarCabecera(idx, tipo);
-            long maximo = recuperando ? datos.total() : datos.activos();
-            if (cab.generacionDat != datos.generacion() || cab.cantidadEntradas < datos.activos()
-                    || cab.cantidadEntradas > maximo) {
+            var cab = leerYValidarCabecera(idx, tipo);
+            if (cab.generacionDat != cabPrimaria.generacionDat || cab.cantidadEntradas != cabPrimaria.cantidadEntradas) {
                 throw new IOException("Cabecera IDX incompatible en " + archivo);
             }
             int tam = cab.bytesPorEntrada;
             byte[] entrada = new byte[tam], anterior = new byte[tam], sku = new byte[SKU_MAX_BYTES];
-            long activos = 0;
             idx.seek(CABECERA_IDX_BYTES);
             for (long i = 0; i < cab.cantidadEntradas; i++) {
                 verificarInterrupcion();
                 idx.readFully(entrada);
+                long id = leerLong(entrada, tam - 2 * Long.BYTES);
                 long offset = leerLong(entrada, tam - Long.BYTES);
+                if (offset < CABECERA_DAT_BYTES || buscarOffsetId(primario, cabPrimaria, entradaId, id) != offset) {
+                    throw new IOException("ID u offset distinto del índice primario en " + archivo + " en posición " + i);
+                }
                 var registro = CodecDat.leerEn(dat, offset).getRegistro();
-                boolean claveValida = switch (tipo) {
-                    case TIPO_FECHA -> registro.getFechaEpochMillis() == leerLong(entrada, 0);
-                    case TIPO_SKU -> {
-                        codificarSku(registro.getSku(), sku, 0);
-                        yield Arrays.equals(entrada, 0, SKU_MAX_BYTES, sku, 0, sku.length);
-                    }
-                    default -> true;
-                };
-                if (!claveValida || registro.getVentaLineaId() != leerLong(entrada, tam - 2 * Long.BYTES)
-                        || (i > 0 && compararEntradas(tipo, anterior, 0, entrada, 0) >= 0)) {
+                boolean claveValida;
+                if (tipo == TIPO_FECHA) {
+                    claveValida = registro.getFechaEpochMillis() == leerLong(entrada, 0);
+                } else {
+                    codificarSku(registro.getSku(), sku, 0);
+                    claveValida = Arrays.equals(entrada, 0, SKU_MAX_BYTES, sku, 0, sku.length);
+                }
+                if (!claveValida || (i > 0 && compararEntradas(tipo, anterior, 0, entrada, 0) >= 0)) {
                     throw new IOException("Entrada IDX incoherente en " + archivo + " en posición " + i);
                 }
-                if (registro.getEstado() == ESTADO_ACTIVO) activos++;
                 System.arraycopy(entrada, 0, anterior, 0, tam);
             }
-            if (activos != datos.activos()) throw new IOException("Faltan registros activos en " + archivo);
             if (!recuperando) idx.getFD().sync();
-            return cab.cantidadEntradas;
         }
     }
 
