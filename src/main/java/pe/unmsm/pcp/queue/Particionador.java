@@ -11,8 +11,11 @@ import pe.unmsm.pcp.storage.CodecDat;
  *
  * <p>Un único recorrido secuencial lee solo el campo {@code recordBytes} de cada registro
  * (búfer de 16 KiB) y corta en el primer límite de registro que alcanza
- * {@code 64 + k * bytesDatos / partes}. No se guarda ninguna lista de offsets: solo los
- * {@code partes} límites resultantes.
+ * {@code 64 + k * bytesDatos / partes}. Además corta en cuanto los registros restantes
+ * (según el total de la cabecera) son justo los necesarios para los segmentos que faltan,
+ * de modo que siempre resultan {@code min(partes, registros)} segmentos aunque los
+ * registros tengan tamaños muy distintos. No se guarda ninguna lista de offsets: solo los
+ * límites resultantes.
  */
 public final class Particionador {
     private static final int TAM_BUFFER = 16 * 1024;
@@ -44,9 +47,11 @@ public final class Particionador {
             byte[] buf = new byte[TAM_BUFFER];
             long bufInicio = 0;
             int bufLargo = 0;
+            final long total = cab.total();
+            final int segmentos = (int) Math.min(partes, Math.max(total, 1));
             int n = 0;
             long registros = 0, inicioActual = base;
-            long objetivo = base + bytesDatos / partes;
+            long objetivo = base + bytesDatos / segmentos;
             for (long off = base; off < largo; ) {
                 if (off + Integer.BYTES > bufInicio + bufLargo) {
                     bufLargo = (int) Math.min(TAM_BUFFER, largo - off);
@@ -65,20 +70,22 @@ public final class Particionador {
                     throw new IOException("recordBytes inválido (" + recordBytes + ") en offset " + off);
                 off += recordBytes;
                 registros++;
-                if (n < partes - 1 && off >= objetivo && off < largo) {
+                long faltanSegmentos = segmentos - n - 1;
+                boolean justos = total - registros <= faltanSegmentos; // un registro por segmento
+                if (faltanSegmentos > 0 && off < largo && (off >= objetivo || justos)) {
                     inicios[n] = inicioActual;
                     fines[n] = off;
                     n++;
                     inicioActual = off;
-                    objetivo = base + bytesDatos * (n + 1) / partes;
+                    objetivo = base + bytesDatos * (n + 1) / segmentos;
                 }
             }
             inicios[n] = inicioActual;
             fines[n] = largo;
             n++;
-            if (registros != cab.total())
+            if (registros != total)
                 throw new IOException("El recorrido encontró " + registros
-                        + " registros y la cabecera declara " + cab.total());
+                        + " registros y la cabecera declara " + total);
             return n;
         }
     }

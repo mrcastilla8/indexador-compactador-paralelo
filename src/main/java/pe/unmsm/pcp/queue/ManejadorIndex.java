@@ -2,6 +2,7 @@ package pe.unmsm.pcp.queue;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.RandomAccessFile;
 import pe.unmsm.pcp.contracts.Tarea;
 import pe.unmsm.pcp.index.ArchivoIndice;
 import pe.unmsm.pcp.index.Indexador;
@@ -15,18 +16,39 @@ import pe.unmsm.pcp.storage.CodecDat;
  * {@code idx-j<job>-p<parte>-{id,fecha,sku}.seg}; todos sus temporales empiezan por
  * {@code idx-j<job>-p<parte>-}. Tras terminar el trabajo, {@link #fusionar} construye un
  * {@code .idx} final (sin tocar {@code CURRENT}) y {@link #limpiarTrabajo} borra los segmentos.
+ * Los tres segmentos se validan y se sincronizan físicamente antes de devolver, es decir,
+ * antes de que la tarea pueda marcarse DONE.
  */
 public final class ManejadorIndex implements ManejadorTarea {
     private static final int[] TIPOS = {ArchivoIndice.TIPO_ID, ArchivoIndice.TIPO_FECHA, ArchivoIndice.TIPO_SKU};
     private static final int[] BYTES = {16, 24, 48};
 
+    /** Fuerza a disco el contenido de un archivo ya escrito. */
+    interface Sincronizador {
+        Sincronizador FSYNC = f -> {
+            try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
+                raf.getFD().sync();
+            }
+        };
+
+        void sincronizar(File archivo) throws IOException;
+    }
+
     private final File dat;
     private final File dirTemp;
+    private final Sincronizador sincronizador;
 
     public ManejadorIndex(File dat, File dirTemp) {
-        if (dat == null || dirTemp == null) throw new IllegalArgumentException("rutas nulas");
+        this(dat, dirTemp, Sincronizador.FSYNC);
+    }
+
+    /** Permite observar la sincronización en pruebas. */
+    ManejadorIndex(File dat, File dirTemp, Sincronizador sincronizador) {
+        if (dat == null || dirTemp == null || sincronizador == null)
+            throw new IllegalArgumentException("argumentos nulos");
         this.dat = dat;
         this.dirTemp = dirTemp;
+        this.sincronizador = sincronizador;
     }
 
     public File getArchivoDat() {
@@ -48,6 +70,7 @@ public final class ManejadorIndex implements ManejadorTarea {
                         + " bytes para " + activos + " entradas de " + BYTES[k] + ")");
             bytes += seg[k].length();
         }
+        for (int k = 0; k < 3; k++) sincronizador.sincronizar(seg[k]);
         return new Salida(bytes, activos);
     }
 

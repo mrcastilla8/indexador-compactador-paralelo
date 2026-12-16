@@ -10,7 +10,12 @@ import pe.unmsm.pcp.contracts.Tarea;
  * DONE o, si falla, limpia su parcial y la marca FAILED, lo que cancela el resto del
  * trabajo. Serial = 1 hilo con el mismo algoritmo. Cierre ordenado con
  * {@link #detenerYEsperar()} y cancelación con {@link #cancelar()}; ambos terminan con
- * {@code join()}.
+ * {@code join()} de todos los hilos.
+ *
+ * <p>Error fatal: si no se puede resolver una tarea (falla la cola o la limpieza de su
+ * parcial), la tarea queda RUNNING en disco y la cola se marca averiada. Eso despierta al
+ * coordinador ({@link ColaTareas#esperarTrabajo} lanza {@link IOException}) y hace terminar
+ * a los demás hilos; al reabrir la cola, la recuperación limpia el parcial y repone la tarea.
  */
 public final class GrupoTrabajadores {
     public static final int MAX_HILOS = 8;
@@ -46,38 +51,67 @@ public final class GrupoTrabajadores {
         }
     }
 
+    public ColaTareas getCola() {
+        return cola;
+    }
+
     public int getCantidadHilos() {
         return hilos.length;
     }
 
     /** Pide a la cola que no entregue más tareas y espera a que cada hilo termine la suya. */
-    public void detenerYEsperar() throws InterruptedException {
+    public void detenerYEsperar() {
         cola.detener();
         esperar();
     }
 
-    /** Detiene la cola e interrumpe a los hilos: las tareas en curso terminan FAILED. */
-    public void cancelar() throws InterruptedException {
+    /**
+     * Detiene la cola, interrumpe a los hilos y espera su fin: las tareas en curso terminan
+     * FAILED. Al volver, ningún trabajador sigue vivo, aunque el llamador sea interrumpido
+     * durante la espera (se conserva su estado de interrupción).
+     */
+    public void cancelar() {
         cola.detener();
         for (Thread h : hilosIniciados()) h.interrupt();
         esperar();
     }
 
-    /** Error de la propia cola (disco) que hizo terminar a algún hilo; {@code null} si no hubo. */
+    /** Error que hizo terminar a algún hilo dejando la cola averiada; {@code null} si no hubo. */
     public synchronized Throwable getErrorFatal() {
         return errorFatal;
     }
 
-    private void esperar() throws InterruptedException {
-        for (Thread h : hilosIniciados()) h.join();
+    /** Hilos trabajadores aún vivos (diagnóstico y pruebas). */
+    int hilosVivos() {
+        int vivos = 0;
+        for (Thread h : hilosIniciados()) if (h.isAlive()) vivos++;
+        return vivos;
+    }
+
+    private void esperar() {
+        boolean interrumpido = false;
+        for (Thread h : hilosIniciados()) {
+            while (true) {
+                try {
+                    h.join();
+                    break;
+                } catch (InterruptedException e) {
+                    interrumpido = true;
+                }
+            }
+        }
+        if (interrumpido) Thread.currentThread().interrupt();
     }
 
     private synchronized Thread[] hilosIniciados() {
         return iniciado ? hilos : new Thread[0];
     }
 
-    private synchronized void registrarFatal(Throwable e) {
-        if (errorFatal == null) errorFatal = e;
+    private void registrarFatal(Throwable e) {
+        synchronized (this) {
+            if (errorFatal == null) errorFatal = e;
+        }
+        cola.marcarAveriada(e);
     }
 
     private void bucle() {
@@ -128,9 +162,12 @@ public final class GrupoTrabajadores {
         }
         try {
             despachador.limpiar(t);
-        } catch (IOException e) {
+        } catch (IOException | RuntimeException e) {
+            // No se marca FAILED: la recuperación solo limpia tareas RUNNING. La tarea queda
+            // RUNNING, la cola se avería y al reabrirla se reintenta la limpieza.
             if (causa != null) e.addSuppressed(causa);
-            registrarFatal(e); // la cola reintentará la limpieza al reabrir
+            registrarFatal(e);
+            return false;
         }
         try {
             cola.fallar(t.getTaskId(), codigo);

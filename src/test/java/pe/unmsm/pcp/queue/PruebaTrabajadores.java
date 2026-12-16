@@ -6,8 +6,10 @@ import java.io.RandomAccessFile;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import java.util.Random;
 import pe.unmsm.pcp.contracts.FormatoArchivo;
 import pe.unmsm.pcp.contracts.RegistroLeido;
+import pe.unmsm.pcp.contracts.RegistroVenta;
 import pe.unmsm.pcp.contracts.Tarea;
 import pe.unmsm.pcp.index.ArchivoIndice;
 import pe.unmsm.pcp.queue.ColaTareas.ResumenTrabajo;
@@ -51,10 +53,15 @@ public class PruebaTrabajadores {
         try {
             particionadoAlineado();
             particionadoRechazaCorrupcion();
+            particionadoConTamaniosExtremos();
             exclusionLectoresYMutador();
             trabajadoresSinDuplicadosConHilos();
             falloDeManejadorYTipoSinManejador();
             cancelacionConInterrupcion();
+            averiaDesbloqueaAlCoordinador();
+            coordinadorInterrumpidoCancelaYUne();
+            limpiezaFallidaDejaRunning();
+            segmentosSincronizadosAntesDeDone();
             indexRealEquivalenteConHilos();
         } catch (Throwable t) {
             t.printStackTrace();
@@ -142,6 +149,65 @@ public class PruebaTrabajadores {
         }
         rechazar(IOException.class, () -> Particionador.particionar(cabecera, 4, ini, fin));
         System.out.println("PASS particionado: truncado, recordBytes inválido y total distinto rechazados");
+    }
+
+    /** A08: registros de 38, 38 y 323 bytes y tamaños aleatorios extremos -> min(partes, registros). */
+    static void particionadoConTamaniosExtremos() throws Exception {
+        File d = dir("particion-extremos");
+        File dat = new File(d, "38-38-323.dat");
+        escribirDat(dat, new int[]{38, 38, 323});
+        comprobar(dat.length() == 64 + 38 + 38 + 323, "DAT de 463 bytes");
+        long[] ini = new long[8], fin = new long[8];
+        int n = Particionador.particionar(dat, 3, ini, fin);
+        comprobar(n == 3 && ini[0] == 64 && fin[0] == 102 && ini[1] == 102 && fin[1] == 140
+                && ini[2] == 140 && fin[2] == 463, "3 segmentos [64,102) [102,140) [140,463), hubo " + n);
+        comprobar(Particionador.particionar(dat, 2, ini, fin) == 2, "2 partes -> 2 segmentos");
+        comprobar(Particionador.particionar(dat, 8, ini, fin) == 3, "8 partes -> 3 segmentos");
+
+        Random azar = new Random(2026);
+        int casos = 0;
+        for (int registros = 1; registros <= 12; registros++) {
+            for (int rep = 0; rep < 5; rep++) {
+                int[] tam = new int[registros];
+                for (int i = 0; i < registros; i++) tam[i] = azar.nextBoolean() ? 38 : 323;
+                File f = new File(d, "azar-" + registros + "-" + rep + ".dat");
+                escribirDat(f, tam);
+                for (int partes = 1; partes <= 8; partes++) {
+                    int m = Particionador.particionar(f, partes, ini, fin);
+                    comprobar(m == Math.min(partes, registros), "registros=" + registros + " partes=" + partes
+                            + " -> " + m + " segmentos");
+                    long off = 64;
+                    int k = 0;
+                    for (int s2 = 0; s2 < m; s2++) {
+                        comprobar(ini[s2] == off && ini[s2] < fin[s2], "contiguo y no vacío");
+                        while (off < fin[s2]) off += tam[k++];
+                        comprobar(off == fin[s2], "corte alineado");
+                    }
+                    comprobar(k == registros && off == f.length(), "cobertura completa");
+                    casos++;
+                }
+            }
+        }
+        System.out.println("PASS particionado A08: 38+38+323 bytes -> 3 segmentos; " + casos
+                + " casos aleatorios con min(partes, registros)");
+    }
+
+    /** Escribe un DAT válido con registros de los tamaños dados (38..323 bytes). */
+    static void escribirDat(File f, int[] tamanios) throws IOException {
+        try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
+            raf.setLength(0);
+            CodecDat.escribirCabecera(raf, new CodecDat.Cabecera(1, tamanios.length, tamanios.length, 0));
+            raf.seek(64);
+            for (int i = 0; i < tamanios.length; i++) {
+                int resto = tamanios[i] - 36; // Lsku + Lcliente
+                int lsku = Math.min(32, resto - 1);
+                String sku = "A".repeat(lsku);
+                String cliente = "c".repeat(resto - lsku);
+                int escritos = CodecDat.escribir(raf, new RegistroVenta(i + 1, 0, 1, 0, sku, cliente,
+                        FormatoArchivo.ESTADO_ACTIVO));
+                comprobar(escritos == tamanios[i], "registro de " + tamanios[i] + " bytes");
+            }
+        }
     }
 
     // -------------------------------------------------------------------- exclusión
@@ -374,6 +440,174 @@ public class PruebaTrabajadores {
         System.out.printf("PASS cancelación: interrupt + join de 2 hilos en %.1f ms; trabajo FAILED sin publicar%n", ms);
     }
 
+    // ------------------------------------------------------- regresiones de auditoría
+
+    /** Manejador que ejecuta una acción al procesar y puede fallar al limpiar. */
+    static final class ManejadorAccion implements ManejadorTarea {
+        interface Paso { Salida ejecutar(Tarea t) throws IOException, InterruptedException; }
+
+        final Paso paso;
+        final boolean limpiezaFalla;
+        int limpiezas;
+
+        ManejadorAccion(Paso paso, boolean limpiezaFalla) {
+            this.paso = paso;
+            this.limpiezaFalla = limpiezaFalla;
+        }
+
+        @Override
+        public Salida ejecutar(Tarea t) throws IOException, InterruptedException {
+            return paso.ejecutar(t);
+        }
+
+        @Override
+        public synchronized void limpiar(Tarea t) throws IOException {
+            limpiezas++;
+            if (limpiezaFalla) throw new IOException("no se pudo borrar el parcial (simulado)");
+        }
+    }
+
+    /** Ejecuta el coordinador en otro hilo y devuelve su resultado o excepción (máx. 10 s). */
+    static Object coordinarEnHilo(GrupoTrabajadores g, File dat, int partes, int[] vivosAlTerminar,
+            Thread[] hiloOut) throws Exception {
+        Object[] res = new Object[1];
+        Thread t = new Thread(() -> {
+            try {
+                res[0] = CoordinadorTrabajos.ejecutarTrabajo(g, INDEX, dat, partes);
+            } catch (Exception e) {
+                res[0] = e;
+            }
+            vivosAlTerminar[0] = g.hilosVivos();
+        }, "coordinador");
+        if (hiloOut != null) hiloOut[0] = t;
+        t.start();
+        return new Object[]{t, res};
+    }
+
+    static Object esperarCoordinador(Object handle) throws Exception {
+        Object[] h = (Object[]) handle;
+        Thread t = (Thread) h[0];
+        t.join(10_000);
+        comprobar(!t.isAlive(), "el coordinador quedó bloqueado");
+        return ((Object[]) h[1])[0];
+    }
+
+    /** A04: un error fatal en un trabajador despierta al coordinador; la tarea queda RUNNING. */
+    static void averiaDesbloqueaAlCoordinador() throws Exception {
+        File d = dir("averia");
+        File dat = new File(d, "ventas.dat");
+        GeneradorVentas.generar(dat.toPath(), 200, 5L);
+        File q = new File(d, "tasks.queue");
+        PruebaColaTareas.RafFalla raf = new PruebaColaTareas.RafFalla(q);
+        ManejadorAccion m = new ManejadorAccion(t -> {
+            raf.fallar = true; // el disco de la cola falla justo antes de marcar DONE
+            return new ManejadorTarea.Salida(1, 1);
+        }, false);
+        DespachadorTareas desp = new DespachadorTareas(m, null);
+        ColaTareas cola = ColaTareas.abrir(raf, desp, 0);
+        GrupoTrabajadores g = new GrupoTrabajadores(cola, 2, desp);
+        g.iniciar();
+        int[] vivos = {-1};
+        Object resultado = esperarCoordinador(coordinarEnHilo(g, dat, 2, vivos, null));
+        comprobar(resultado instanceof IOException, "el coordinador recibe IOException, no se queda esperando: " + resultado);
+        comprobar(vivos[0] == 0, "ningún trabajador vivo al volver el coordinador");
+        comprobar(g.getErrorFatal() instanceof IOException && cola.estaAveriada(), "error fatal y cola averiada");
+        cola.close();
+        try (ColaTareas c2 = ColaTareas.abrir(q, desp)) {
+            ResumenTrabajo r = c2.resumenTrabajo(1);
+            comprobar(r.pendientes() == r.partes() && r.terminadas() == 0, "al reabrir, todo PENDING de nuevo");
+        }
+        System.out.println("PASS A04: fallo de E/S al marcar DONE -> cola averiada, coordinador despierto, join y recuperación");
+    }
+
+    /** A05: interrumpir al coordinador cancela y une a los trabajadores antes de propagar. */
+    static void coordinadorInterrumpidoCancelaYUne() throws Exception {
+        File d = dir("coordinador-interrumpido");
+        File dat = new File(d, "ventas.dat");
+        GeneradorVentas.generar(dat.toPath(), 200, 6L);
+        ManejadorPrueba m = new ManejadorPrueba(10, 0, -1, true);
+        DespachadorTareas desp = new DespachadorTareas(m, null);
+        ColaTareas cola = ColaTareas.abrir(new File(d, "tasks.queue"), desp);
+        GrupoTrabajadores g = new GrupoTrabajadores(cola, 2, desp);
+        g.iniciar();
+        int[] vivos = {-1};
+        Thread[] hilo = new Thread[1];
+        Object handle = coordinarEnHilo(g, dat, 4, vivos, hilo);
+        while (cola.getEntradas() == 0 || cola.resumenTrabajo(1).enEjecucion() < 2) Thread.sleep(10);
+        hilo[0].interrupt();
+        Object resultado = esperarCoordinador(handle);
+        comprobar(resultado instanceof InterruptedException, "se propaga la interrupción: " + resultado);
+        comprobar(vivos[0] == 0 && g.hilosVivos() == 0, "trabajadores cancelados y unidos antes de propagar");
+        ResumenTrabajo r = cola.resumenTrabajo(1);
+        comprobar(r.finalizado() && r.fallidas() == 4 && r.enEjecucion() == 0, "trabajo FAILED, nada RUNNING");
+        cola.close();
+        System.out.println("PASS A05: coordinador interrumpido -> cancelar() + join, 0 trabajadores vivos, trabajo FAILED");
+    }
+
+    /** A07: si falla la limpieza del parcial, la tarea queda RUNNING para que la recuperación la limpie. */
+    static void limpiezaFallidaDejaRunning() throws Exception {
+        File d = dir("limpieza-fallida");
+        File dat = new File(d, "ventas.dat");
+        GeneradorVentas.generar(dat.toPath(), 50, 8L);
+        File q = new File(d, "tasks.queue");
+        ManejadorAccion m = new ManejadorAccion(t -> { throw new IOException("fallo del manejador"); }, true);
+        DespachadorTareas desp = new DespachadorTareas(m, null);
+        ColaTareas cola = ColaTareas.abrir(q, desp);
+        GrupoTrabajadores g = new GrupoTrabajadores(cola, 1, desp);
+        g.iniciar();
+        int[] vivos = {-1};
+        Object resultado = esperarCoordinador(coordinarEnHilo(g, dat, 1, vivos, null));
+        comprobar(resultado instanceof IOException && vivos[0] == 0, "coordinador despierto y trabajadores unidos");
+        comprobar(g.getErrorFatal() != null && cola.estaAveriada(), "limpieza fallida -> error fatal");
+        cola.close();
+        try (RandomAccessFile raw = new RandomAccessFile(q, "r")) {
+            raw.seek(32 + 17);
+            comprobar(raw.readByte() == FormatoArchivo.ESTADO_TAREA_EN_EJECUCION, "la tarea quedó RUNNING, no FAILED");
+        }
+        ManejadorAccion bueno = new ManejadorAccion(t -> new ManejadorTarea.Salida(0, 0), false);
+        try (ColaTareas c2 = ColaTareas.abrir(q, new DespachadorTareas(bueno, null))) {
+            comprobar(bueno.limpiezas == 1, "la recuperación reintentó la limpieza");
+            comprobar(c2.leer(1).getEstado() == FormatoArchivo.ESTADO_TAREA_PENDIENTE, "y repuso la tarea");
+        }
+        System.out.println("PASS A07: limpieza fallida deja RUNNING; al reabrir se limpia y se repone");
+    }
+
+    /** A06: los tres segmentos se sincronizan mientras la tarea sigue RUNNING (antes de DONE). */
+    static void segmentosSincronizadosAntesDeDone() throws Exception {
+        File d = dir("fsync");
+        File dat = new File(d, "ventas.dat");
+        GeneradorVentas.generar(dat.toPath(), 2_000, 9L);
+        File tmp = dir("fsync/tmp");
+        ColaTareas[] colaRef = new ColaTareas[1];
+        int[] sincronizados = new int[1];
+        String[] error = new String[1];
+        ManejadorIndex mi = new ManejadorIndex(dat, tmp, f -> {
+            ManejadorIndex.Sincronizador.FSYNC.sincronizar(f);
+            String nombre = f.getName(); // idx-j<job>-p<parte>-<tipo>.seg
+            String[] partesNombre = nombre.split("-");
+            long job = Long.parseLong(partesNombre[1].substring(1));
+            int parte = Integer.parseInt(partesNombre[2].substring(1));
+            byte estado = colaRef[0].leer(job + parte).getEstado();
+            synchronized (sincronizados) {
+                sincronizados[0]++;
+                if (estado != FormatoArchivo.ESTADO_TAREA_EN_EJECUCION || !nombre.endsWith(".seg"))
+                    error[0] = nombre + " sincronizado con la tarea en estado " + estado;
+            }
+        });
+        DespachadorTareas desp = new DespachadorTareas(mi, null);
+        ColaTareas cola = ColaTareas.abrir(new File(d, "tasks.queue"), desp);
+        colaRef[0] = cola;
+        GrupoTrabajadores g = new GrupoTrabajadores(cola, 2, desp);
+        g.iniciar();
+        ResumenTrabajo r = CoordinadorTrabajos.ejecutarTrabajo(g, INDEX, dat, 2);
+        g.detenerYEsperar();
+        comprobar(r.exitoso() && error[0] == null, "sincronización antes de DONE: " + error[0]);
+        comprobar(sincronizados[0] == 3 * r.partes(), "3 segmentos sincronizados por parte");
+        mi.limpiarTrabajo(r.jobId());
+        cola.close();
+        System.out.println("PASS A06: " + sincronizados[0] + " segmentos sincronizados con su tarea aún RUNNING");
+    }
+
     // ------------------------------------------------------------ INDEX de punta a punta
 
     static void indexRealEquivalenteConHilos() throws Exception {
@@ -400,7 +634,7 @@ public class PruebaTrabajadores {
             GrupoTrabajadores g = new GrupoTrabajadores(cola, h, desp);
             g.iniciar();
             long t0 = System.nanoTime();
-            ResumenTrabajo r = CoordinadorTrabajos.ejecutarTrabajo(cola, INDEX, dat, h);
+            ResumenTrabajo r = CoordinadorTrabajos.ejecutarTrabajo(g, INDEX, dat, h);
             double msSegmentos = (System.nanoTime() - t0) / 1e6;
             comprobar(r.exitoso() && r.partes() == h, "INDEX exitoso con " + h + " partes");
             long sumaRegistros = 0;
