@@ -28,18 +28,22 @@ import pe.unmsm.pcp.contracts.Tarea;
  * <p>Exclusión entre trabajos: {@link #reservar()} solo entrega tareas del trabajo más
  * antiguo que aún tenga tareas sin terminar; un trabajo posterior (por ejemplo, PACK
  * tras INDEX) espera en la cola hasta que el anterior quede DONE/FAILED por completo.
+ *
+ * <p>Avería: si falla una escritura o sincronización, el archivo puede no coincidir con el
+ * estado en memoria. La cola queda averiada: despierta a quienes esperan y toda operación
+ * posterior lanza {@link IOException}; hay que cerrarla y reabrirla para recuperarla.
  */
 public final class ColaTareas implements AutoCloseable {
     public static final String MAGIA = "LSDFQUE1";
-    /** Intentos máximos; al reabrir, una tarea RUNNING con estos intentos pasa a FAILED. */
-    public static final int MAX_INTENTOS = 3;
+    /** {@code maxIntentos} por defecto: al reabrir, toda tarea RUNNING vuelve a PENDING (§7). */
+    public static final int SIN_LIMITE_INTENTOS = 0;
     /** {@code partNumber} es un short no negativo: partes 0..32767. */
     public static final int MAX_PARTES_POR_TRABAJO = Short.MAX_VALUE + 1;
 
     public static final int ERROR_NINGUNO = 0;
     /** Tarea PENDING cancelada porque otra parte de su trabajo falló. */
     public static final int ERROR_CANCELADA_POR_TRABAJO = 1;
-    /** Tarea interrumpida {@link #MAX_INTENTOS} veces. */
+    /** Tarea interrumpida {@code maxIntentos} veces; solo con límite explícito en {@link #abrir(File, LimpiadorParcial, int)}. */
     public static final int ERROR_INTENTOS_AGOTADOS = 2;
     /** Entrada escrita pero no confirmada en la cabecera antes de un corte. */
     public static final int ERROR_ENCOLADO_INCOMPLETO = 3;
@@ -61,6 +65,7 @@ public final class ColaTareas implements AutoCloseable {
     private static final int ENT = FormatoArchivo.ENTRADA_COLA_BYTES;
 
     private final RandomAccessFile raf;
+    private final int maxIntentos;
     private final byte[] buf = new byte[ENT];
     private final ByteBuffer bb = ByteBuffer.wrap(buf);
     private long entradas;
@@ -68,9 +73,11 @@ public final class ColaTareas implements AutoCloseable {
     private long cabeza;
     private boolean detenida;
     private boolean cerrada;
+    private IOException averia;
 
-    private ColaTareas(RandomAccessFile raf) {
+    private ColaTareas(RandomAccessFile raf, int maxIntentos) {
         this.raf = raf;
+        this.maxIntentos = maxIntentos;
     }
 
     /**
@@ -78,10 +85,27 @@ public final class ColaTareas implements AutoCloseable {
      * Debe llamarse al arrancar, antes de lanzar trabajadores.
      */
     public static ColaTareas abrir(File archivo, LimpiadorParcial limpiador) throws IOException {
-        if (limpiador == null) throw new IllegalArgumentException("limpiador nulo");
-        RandomAccessFile raf = new RandomAccessFile(archivo, "rw");
+        return abrir(archivo, limpiador, SIN_LIMITE_INTENTOS);
+    }
+
+    /**
+     * Igual que {@link #abrir(File, LimpiadorParcial)}, con un límite opcional: si
+     * {@code maxIntentos > 0}, una tarea RUNNING con {@code attempt >= maxIntentos} pasa a
+     * FAILED en vez de reponerse. El límite no está fijado en los contratos; por defecto no se usa.
+     */
+    public static ColaTareas abrir(File archivo, LimpiadorParcial limpiador, int maxIntentos)
+            throws IOException {
+        if (archivo == null) throw new IllegalArgumentException("archivo nulo");
+        return abrir(new RandomAccessFile(archivo, "rw"), limpiador, maxIntentos);
+    }
+
+    /** Punto de apertura sobre un RAF ya creado (permite inyectar fallos de E/S en pruebas). */
+    static ColaTareas abrir(RandomAccessFile raf, LimpiadorParcial limpiador, int maxIntentos)
+            throws IOException {
         try {
-            ColaTareas cola = new ColaTareas(raf);
+            if (limpiador == null) throw new IllegalArgumentException("limpiador nulo");
+            if (maxIntentos < 0) throw new IllegalArgumentException("maxIntentos negativo");
+            ColaTareas cola = new ColaTareas(raf, maxIntentos);
             cola.recuperar(limpiador);
             return cola;
         } catch (IOException | RuntimeException e) {
@@ -100,7 +124,7 @@ public final class ColaTareas implements AutoCloseable {
      * @return {@code parentJobId} del trabajo (taskId de su parte 0)
      */
     public synchronized long encolarTrabajo(byte tipo, long[] inicios, long[] fines) throws IOException {
-        verificarAbierta();
+        verificarOperativa();
         if (detenida) throw new IllegalStateException("La cola está detenida");
         if (tipo != FormatoArchivo.TIPO_TAREA_INDEX && tipo != FormatoArchivo.TIPO_TAREA_PACK)
             throw new IllegalArgumentException("Tipo de tarea inválido: " + tipo);
@@ -113,13 +137,17 @@ public final class ColaTareas implements AutoCloseable {
                         + ": [" + inicios[i] + ", " + fines[i] + ")");
 
         long jobId = entradas + 1;
-        for (int i = 0; i < inicios.length; i++)
-            escribirEntrada(entradas + i, new Tarea(jobId + i, jobId, tipo,
-                    FormatoArchivo.ESTADO_TAREA_PENDIENTE, (short) i, inicios[i], fines[i],
-                    0, 0L, 0L, ERROR_NINGUNO));
-        sincronizar();
-        escribirCabecera(entradas + inicios.length);
-        sincronizar();
+        try {
+            for (int i = 0; i < inicios.length; i++)
+                escribirEntrada(entradas + i, new Tarea(jobId + i, jobId, tipo,
+                        FormatoArchivo.ESTADO_TAREA_PENDIENTE, (short) i, inicios[i], fines[i],
+                        0, 0L, 0L, ERROR_NINGUNO));
+            sincronizar();
+            escribirCabecera(entradas + inicios.length);
+            sincronizar();
+        } catch (IOException e) {
+            throw averiar(e);
+        }
         entradas += inicios.length;
         notifyAll();
         return jobId;
@@ -130,19 +158,25 @@ public final class ColaTareas implements AutoCloseable {
     /**
      * Bloquea hasta obtener una tarea PENDING del trabajo en curso, la marca RUNNING
      * (incrementando {@code attempt}) y la sincroniza. Devuelve {@code null} si la cola
-     * fue detenida o cerrada.
+     * fue detenida o cerrada; lanza {@link IOException} si está averiada.
      */
     public synchronized Tarea reservar() throws InterruptedException, IOException {
         while (true) {
-            if (detenida || cerrada) return null;
-            long i = buscarPendienteDelTrabajoEnCurso();
-            if (i >= 0) {
-                Tarea t = leerEntrada(i);
-                Tarea r = con(t, FormatoArchivo.ESTADO_TAREA_EN_EJECUCION, t.getAttempt() + 1,
-                        0L, 0L, ERROR_NINGUNO);
-                escribirEntrada(i, r);
-                sincronizar();
-                return r;
+            if (cerrada) return null;
+            if (averia != null) verificarOperativa();
+            if (detenida) return null;
+            try {
+                long i = buscarPendienteDelTrabajoEnCurso();
+                if (i >= 0) {
+                    Tarea t = leerEntrada(i);
+                    Tarea r = con(t, FormatoArchivo.ESTADO_TAREA_EN_EJECUCION, t.getAttempt() + 1,
+                            0L, 0L, ERROR_NINGUNO);
+                    escribirEntrada(i, r);
+                    sincronizar();
+                    return r;
+                }
+            } catch (IOException e) {
+                throw averiar(e);
             }
             wait();
         }
@@ -151,14 +185,18 @@ public final class ColaTareas implements AutoCloseable {
     /** RUNNING → DONE con sus contadores de salida, ya validados por el trabajador. */
     public synchronized void completar(long taskId, long outputBytes, long outputRecords)
             throws IOException {
-        verificarAbierta();
+        verificarOperativa();
         if (outputBytes < 0 || outputRecords < 0)
             throw new IllegalArgumentException("Contadores de salida negativos");
         long i = indiceDe(taskId);
-        Tarea t = exigirEnEjecucion(i);
-        escribirEntrada(i, con(t, FormatoArchivo.ESTADO_TAREA_TERMINADA, t.getAttempt(),
-                outputBytes, outputRecords, ERROR_NINGUNO));
-        sincronizar();
+        try {
+            Tarea t = exigirEnEjecucion(i);
+            escribirEntrada(i, con(t, FormatoArchivo.ESTADO_TAREA_TERMINADA, t.getAttempt(),
+                    outputBytes, outputRecords, ERROR_NINGUNO));
+            sincronizar();
+        } catch (IOException e) {
+            throw averiar(e);
+        }
         notifyAll();
     }
 
@@ -167,20 +205,27 @@ public final class ColaTareas implements AutoCloseable {
      * {@link #ERROR_CANCELADA_POR_TRABAJO}) para que el trabajo termine y no bloquee la cola.
      */
     public synchronized void fallar(long taskId, int errorCode) throws IOException {
-        verificarAbierta();
+        verificarOperativa();
         if (errorCode == ERROR_NINGUNO) throw new IllegalArgumentException("errorCode debe ser distinto de 0");
         long i = indiceDe(taskId);
-        Tarea t = exigirEnEjecucion(i);
-        escribirEntrada(i, con(t, FormatoArchivo.ESTADO_TAREA_FALLIDA, t.getAttempt(),
-                0L, 0L, errorCode));
-        cancelarPendientes(t.getParentJobId());
-        sincronizar();
+        try {
+            Tarea t = exigirEnEjecucion(i);
+            escribirEntrada(i, con(t, FormatoArchivo.ESTADO_TAREA_FALLIDA, t.getAttempt(),
+                    0L, 0L, errorCode));
+            cancelarPendientes(t.getParentJobId());
+            sincronizar();
+        } catch (IOException e) {
+            throw averiar(e);
+        }
         notifyAll();
     }
 
     // ------------------------------------------------------------- coordinación
 
-    /** Bloquea hasta que todas las partes del trabajo estén DONE/FAILED o la cola se detenga. */
+    /**
+     * Bloquea hasta que todas las partes del trabajo estén DONE/FAILED o la cola se detenga.
+     * Lanza {@link IOException} si la cola se avería mientras espera.
+     */
     public synchronized ResumenTrabajo esperarTrabajo(long jobId) throws InterruptedException, IOException {
         while (true) {
             ResumenTrabajo r = resumenTrabajo(jobId);
@@ -190,7 +235,7 @@ public final class ColaTareas implements AutoCloseable {
     }
 
     public synchronized ResumenTrabajo resumenTrabajo(long jobId) throws IOException {
-        verificarAbierta();
+        verificarOperativa();
         long i0 = indiceDe(jobId);
         Tarea primera = leerEntrada(i0);
         if (primera.getPartNumber() != 0)
@@ -211,11 +256,26 @@ public final class ColaTareas implements AutoCloseable {
     }
 
     public synchronized Tarea leer(long taskId) throws IOException {
-        verificarAbierta();
+        verificarOperativa();
         return leerEntrada(indiceDe(taskId));
     }
 
     public synchronized long getEntradas() { return entradas; }
+
+    /**
+     * Marca la cola como averiada (la primera causa se conserva) y despierta a todos los hilos
+     * en espera. La usan los trabajadores ante un error que deja tareas sin resolver.
+     */
+    public synchronized void marcarAveriada(Throwable causa) {
+        if (averia == null)
+            averia = new IOException("Cola averiada; cerrar y reabrir para recuperar", causa);
+        detenida = true;
+        notifyAll();
+    }
+
+    public synchronized boolean estaAveriada() {
+        return averia != null;
+    }
 
     /** Solicita el cierre: los hilos en {@link #reservar()} reciben {@code null}. */
     public synchronized void detener() {
@@ -278,7 +338,7 @@ public final class ColaTareas implements AutoCloseable {
                             0L, 0L, ERROR_ENCOLADO_INCOMPLETO));
             } else if (t.getEstado() == FormatoArchivo.ESTADO_TAREA_EN_EJECUCION) {
                 limpiador.limpiar(t);
-                if (t.getAttempt() >= MAX_INTENTOS)
+                if (maxIntentos > 0 && t.getAttempt() >= maxIntentos)
                     escribirEntrada(i, con(t, FormatoArchivo.ESTADO_TAREA_FALLIDA, t.getAttempt(),
                             0L, 0L, ERROR_INTENTOS_AGOTADOS));
                 else
@@ -347,6 +407,16 @@ public final class ColaTareas implements AutoCloseable {
         if (cerrada) throw new IllegalStateException("La cola está cerrada");
     }
 
+    private void verificarOperativa() throws IOException {
+        verificarAbierta();
+        if (averia != null) throw new IOException(averia.getMessage(), averia.getCause());
+    }
+
+    private IOException averiar(IOException e) {
+        marcarAveriada(e);
+        return e;
+    }
+
     private static boolean esTerminal(byte estado) {
         return estado == FormatoArchivo.ESTADO_TAREA_TERMINADA
                 || estado == FormatoArchivo.ESTADO_TAREA_FALLIDA;
@@ -400,7 +470,8 @@ public final class ColaTareas implements AutoCloseable {
         if (taskId != i + 1 || parte < 0 || parent != taskId - parte
                 || (tipo != FormatoArchivo.TIPO_TAREA_INDEX && tipo != FormatoArchivo.TIPO_TAREA_PACK)
                 || estado < FormatoArchivo.ESTADO_TAREA_PENDIENTE || estado > FormatoArchivo.ESTADO_TAREA_FALLIDA
-                || inicio < 0 || inicio >= fin || attempt < 0 || reservado != 0)
+                || inicio < FormatoArchivo.CABECERA_DAT_BYTES || inicio >= fin || attempt < 0
+                || reservado != 0 || outBytes < 0 || outRecords < 0)
             throw new IOException("Entrada de cola corrupta en el índice " + i
                     + " (offset " + (CAB + i * ENT) + ")");
         return new Tarea(taskId, parent, tipo, estado, parte, inicio, fin, attempt,

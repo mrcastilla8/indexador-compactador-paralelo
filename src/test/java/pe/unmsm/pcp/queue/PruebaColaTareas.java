@@ -61,6 +61,7 @@ public class PruebaColaTareas {
         reinicioReponeRunning();
         caidaRealDeProceso();
         intentosAgotados();
+        averiaPorFalloDeEscritura();
         cabeceraDesactualizadaYAppendCortado();
         corrupcionDetectada();
         detenerEInterrumpir();
@@ -234,19 +235,32 @@ public class PruebaColaTareas {
         System.out.println("PASS caída real: proceso matado con tarea RUNNING, recuperada al reabrir");
     }
 
+    /** A03: por defecto (§7) siempre se repone; el límite solo aplica si se pide explícitamente. */
     static void intentosAgotados() throws Exception {
+        File libre = nuevaCola();
+        try (ColaTareas c = abrir(libre)) {
+            c.encolarTrabajo(INDEX, r(64), r(100));
+        }
+        for (int intento = 1; intento <= 5; intento++) {
+            try (ColaTareas c = abrir(libre)) {
+                comprobar(c.leer(1).getEstado() == PEND, "sin límite: repuesta tras " + (intento - 1) + " cortes");
+                comprobar(c.reservar().getAttempt() == intento, "attempt " + intento);
+            }
+        }
+
+        final int limite = 3;
         File f = nuevaCola();
         try (ColaTareas c = abrir(f)) {
             c.encolarTrabajo(INDEX, r(64, 100), r(100, 200));
         }
         int[] limpiezas = new int[1];
-        for (int intento = 1; intento <= ColaTareas.MAX_INTENTOS; intento++) {
-            try (ColaTareas c = ColaTareas.abrir(f, t -> limpiezas[0]++)) {
+        for (int intento = 1; intento <= limite; intento++) {
+            try (ColaTareas c = ColaTareas.abrir(f, t -> limpiezas[0]++, limite)) {
                 Tarea t = c.reservar();
                 comprobar(t.getTaskId() == 1 && t.getAttempt() == intento, "intento " + intento);
             }
         }
-        try (ColaTareas c = ColaTareas.abrir(f, t -> limpiezas[0]++)) {
+        try (ColaTareas c = ColaTareas.abrir(f, t -> limpiezas[0]++, limite)) {
             Tarea t1 = c.leer(1);
             comprobar(t1.getEstado() == FAIL && t1.getErrorCode() == ColaTareas.ERROR_INTENTOS_AGOTADOS,
                     "FAILED por intentos agotados");
@@ -254,7 +268,87 @@ public class PruebaColaTareas {
             comprobar(c.resumenTrabajo(1).finalizado(), "trabajo finalizado, no bloquea la cola");
         }
         comprobar(limpiezas[0] == 3, "tres limpiezas de parcial");
-        System.out.println("PASS tarea defectuosa: FAILED tras " + ColaTareas.MAX_INTENTOS + " intentos");
+        rechazar(IllegalArgumentException.class, () -> ColaTareas.abrir(nuevaCola(), ColaTareas.LimpiadorParcial.NINGUNO, -1));
+        System.out.println("PASS reintentos: sin límite por defecto (5 cortes repuestos); límite explícito 3 -> FAILED");
+    }
+
+    /** RAF que puede fallar en sus escrituras, para simular errores de disco. */
+    static final class RafFalla extends RandomAccessFile {
+        volatile boolean fallar;
+
+        RafFalla(File f) throws IOException {
+            super(f, "rw");
+        }
+
+        @Override
+        public void write(byte[] b, int off, int len) throws IOException {
+            if (fallar) throw new IOException("fallo de escritura simulado");
+            super.write(b, off, len);
+        }
+    }
+
+    /** A01: un fallo de escritura avería la cola, despierta a los que esperan y exige reabrir. */
+    static void averiaPorFalloDeEscritura() throws Exception {
+        File f = nuevaCola();
+        RafFalla raf = new RafFalla(f);
+        ColaTareas c = ColaTareas.abrir(raf, ColaTareas.LimpiadorParcial.NINGUNO, 0);
+        long job = c.encolarTrabajo(INDEX, r(64, 100), r(100, 200));
+        Tarea t = c.reservar();
+
+        Object[] resultado = new Object[2];
+        Thread consumidor = new Thread(() -> {
+            try {
+                resultado[0] = c.reservar(); // el trabajo tiene una parte más: se la lleva
+                resultado[1] = c.reservar(); // y luego espera
+            } catch (Exception e) {
+                resultado[1] = e;
+            }
+        }, "consumidor-averia");
+        Object[] espera = new Object[1];
+        Thread coordinador = new Thread(() -> {
+            try {
+                espera[0] = c.esperarTrabajo(job);
+            } catch (Exception e) {
+                espera[0] = e;
+            }
+        }, "coordinador-averia");
+        consumidor.start();
+        coordinador.start();
+        Thread.sleep(200);
+        comprobar(consumidor.isAlive() && coordinador.isAlive(), "ambos esperan");
+
+        raf.fallar = true;
+        rechazar(IOException.class, () -> c.completar(t.getTaskId(), 1, 1));
+        consumidor.join(2000);
+        coordinador.join(2000);
+        comprobar(!consumidor.isAlive() && resultado[1] instanceof IOException, "reservar en espera recibe IOException");
+        comprobar(!coordinador.isAlive() && espera[0] instanceof IOException, "esperarTrabajo recibe IOException");
+        comprobar(c.estaAveriada(), "cola averiada");
+        raf.fallar = false; // aunque el disco vuelva, la cola no sigue operando
+        rechazar(IOException.class, () -> c.encolarTrabajo(INDEX, r(64), r(100)));
+        rechazar(IOException.class, () -> c.reservar());
+        rechazar(IOException.class, () -> c.completar(2, 1, 1));
+        rechazar(IOException.class, () -> c.leer(1));
+        c.close();
+
+        try (ColaTareas c2 = abrir(f)) {
+            comprobar(c2.leer(1).getEstado() == PEND && c2.leer(2).getEstado() == PEND,
+                    "al reabrir, las RUNNING sin confirmar vuelven a PENDING");
+        }
+
+        // Fallo a mitad de encolar: el trabajo no queda confirmado.
+        File g = nuevaCola();
+        RafFalla raf2 = new RafFalla(g);
+        ColaTareas c3 = ColaTareas.abrir(raf2, ColaTareas.LimpiadorParcial.NINGUNO, 0);
+        c3.encolarTrabajo(INDEX, r(64), r(100));
+        raf2.fallar = true;
+        rechazar(IOException.class, () -> c3.encolarTrabajo(PACK, r(64, 100), r(100, 200)));
+        rechazar(IOException.class, () -> c3.encolarTrabajo(PACK, r(64), r(100)));
+        c3.close();
+        try (ColaTareas c4 = abrir(g)) {
+            comprobar(c4.getEntradas() == 1 && c4.leer(1).getEstado() == PEND, "solo el trabajo confirmado");
+        }
+        System.out.println("PASS avería: fallo de E/S despierta a los que esperan, bloquea la cola y se recupera al reabrir");
     }
 
     /** Corte entre escribir entradas y actualizar cabecera, y append cortado a medias. */
@@ -307,6 +401,30 @@ public class PruebaColaTareas {
         }
         rechazar(IOException.class, () -> abrir(reservado));
 
+        File inicioCorto = nuevaCola();
+        Files.copy(f.toPath(), inicioCorto.toPath());
+        try (RandomAccessFile raw = new RandomAccessFile(inicioCorto, "rw")) {
+            raw.seek(32 + 20);
+            raw.writeLong(10); // startOffset dentro de la cabecera DAT
+        }
+        rechazar(IOException.class, () -> abrir(inicioCorto));
+
+        File salidaNegativa = nuevaCola();
+        Files.copy(f.toPath(), salidaNegativa.toPath());
+        try (RandomAccessFile raw = new RandomAccessFile(salidaNegativa, "rw")) {
+            raw.seek(32 + 64 + 44);
+            raw.writeLong(-1); // outputBytes
+        }
+        rechazar(IOException.class, () -> abrir(salidaNegativa));
+
+        File registrosNegativos = nuevaCola();
+        Files.copy(f.toPath(), registrosNegativos.toPath());
+        try (RandomAccessFile raw = new RandomAccessFile(registrosNegativos, "rw")) {
+            raw.seek(32 + 2 * 64 + 52);
+            raw.writeLong(-5); // outputRecords
+        }
+        rechazar(IOException.class, () -> abrir(registrosNegativos));
+
         File magia = nuevaCola();
         Files.copy(f.toPath(), magia.toPath());
         try (RandomAccessFile raw = new RandomAccessFile(magia, "rw")) {
@@ -320,7 +438,7 @@ public class PruebaColaTareas {
             raw.write(new byte[10]);
         }
         rechazar(IOException.class, () -> abrir(corta));
-        System.out.println("PASS corrupción: truncado, reserved!=0, magia y cabecera corta rechazados");
+        System.out.println("PASS corrupción: truncado, reserved!=0, startOffset<64, salidas negativas, magia y cabecera corta rechazados");
     }
 
     static void detenerEInterrumpir() throws Exception {
