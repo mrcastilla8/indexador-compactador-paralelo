@@ -65,6 +65,8 @@ public final class CodecDat {
             if (leido.getRegistro().getEstado() == ESTADO_ACTIVO) activos++;
             pos += leido.getRecordBytes();
         }
+        // Una eliminación lógica nunca cambia el número de registros físicos.
+        exigir(total == inicial.total, "total físico distinto al declarado en la cabecera");
         Cabecera real = new Cabecera(inicial.generacion, total, activos, total - activos);
         if (!real.equals(inicial)) {
             escribirCabecera(raf, real);
