@@ -14,6 +14,7 @@ public final class Main {
         IMPORTAR "archivo.xlsx" [H] | INDEX [H] | PACK [H]   H=1,2,4,8 (4 por defecto)
         BUSCAR_ID id | ELIMINAR id | BUSCAR_SKU código [límite]
         BUSCAR_FECHA desde [hasta] [--limite N]   día ISO o instante UTC con Z, inclusivo
+        BENCHMARK "archivo.xlsx" [salida]
         ESTADO | AYUDA | SALIR
         """;
     private final Repositorio repo;
@@ -82,6 +83,10 @@ public final class Main {
         switch (op) {
             case "SALIR" -> { validar(a,1,1); return false; }
             case "AYUDA" -> System.out.print(AYUDA);
+            case "BENCHMARK" -> {
+                validar(a,2,3);
+                pe.unmsm.pcp.benchmark.Benchmark.ejecutar(Path.of(a[1]),Path.of(a.length==3?a[2]:"out/benchmark"));
+            }
             case "ESTADO" -> { validar(a,1,1); repo.estado(); }
             case "IMPORTAR" -> {
                 validar(a,2,3);
