@@ -24,14 +24,29 @@
 - Sin promesa de aceleración: I/O aleatorio y SSD/HDD pueden limitar o empeorar la ejecución paralela. Explicar resultados desfavorables.
 - `INDEX` y `PACK` en tablas independientes; no mezclar tiempos de generación, validación o impresión con los del algoritmo a menos que todos estén declarados explícitamente.
 
-## CSV propuesto
+## Pruebas ejecutables
 
-```csv
-operacion,registros,porcentaje_eliminados,hilos,repeticion,tiempo_ns,bytes_entrada,bytes_salida,correcto
-INDEX,100000,0,1,1,0,0,0,false
+Compilar como indica el [README](../README.md). Para las diez suites históricas en PowerShell se puede usar el siguiente recorrido. En este grupo se conserva el generador original para pruebas de regresión.
+
+```powershell
+Get-ChildItem src/test -Recurse -Filter Prueba*.java | Where-Object DirectoryName -NotMatch integration | ForEach-Object {
+    java -Xmx32m -cp out/classes "pe.unmsm.pcp.$($_.Directory.Name).$($_.BaseName)"
+    if ($LASTEXITCODE) { throw $_.Name }
+}
 ```
 
-La fila anterior es **solo encabezado y ejemplo de estructura**, no un resultado experimental. Los valores reales los emite la aplicación; nunca commitear resultados inventados.
+En Linux, desde la raíz y con Bash.
+
+```bash
+for f in src/test/java/pe/unmsm/pcp/{contracts,index,pack,queue,recovery,storage}/Prueba*.java
+do
+    clase=${f#src/test/java/}
+    clase=${clase%.java}
+    java -Xmx32m -cp out/classes "${clase//\//.}" || exit 1
+done
+```
+
+PruebaAplicacion comprueba la huella del DAT completo y los casos de corrupción y concurrencia sobre prefijos reales. PruebaConsola conserva 50 líneas originales por hoja y ejecuta el intérprete por entrada estándar. Ambas reciben el Excel original como único argumento. Para la serie experimental y los CSV, ver [benchmark](BENCHMARK_FINAL.md).
 
 ## Evidencias requeridas
 

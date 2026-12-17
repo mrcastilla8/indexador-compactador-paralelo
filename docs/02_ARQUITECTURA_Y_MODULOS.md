@@ -11,18 +11,22 @@ flowchart TD
     D --> G[.idx en disco]
     E --> H[Nuevas generaciones .dat + .idx]
     H --> I[CURRENT / manifiesto — Aldana]
+    A --> K[Importador XLSX incremental]
+    K --> F
+    K --> L[Mapa de origen e informe]
+    D --> M[Buscador con verificación de bajas]
     A --> J[Benchmark / equivalencia — Marco]
     J --> B
 ```
 
 La cola es **un módulo interno**, no servicio separado. `INDEX` y `PACK` son jobs globales con tareas divididas en segmentos; jamás correr dos mutadores simultáneamente sobre el mismo repositorio. Es posible paralelismo *dentro* de cada job, no paralelismo destructivo entre jobs.
 
-## Paquetes Java previstos
+## Paquetes Java
 
 | Paquete | Responsable | Responsabilidad / límite |
 |---|---|---|
 | `pe.unmsm.pcp.contracts` | Marco | Tipos inmutables/contratos compartidos y constantes versión 1, sin algoritmos. |
-| `pe.unmsm.pcp.storage` | Brickzon | Códec de registro y acceso RAF, validación física de `.dat`, generador con semilla. |
+| `pe.unmsm.pcp.storage` | Brickzon | Códec de registro y acceso RAF, validación física de `.dat`, generador histórico de pruebas. |
 | `pe.unmsm.pcp.index` | Poma | Índices primario/secundarios, ordenamiento externo, búsquedas. |
 | `pe.unmsm.pcp.queue` | Ángel | `tasks.queue`, estados, exclusión, programación de workers y sincronización. |
 | `pe.unmsm.pcp.pack` | Aldana | Segmentos compactados, concatenación y coordinación de reconstrucción de índices. |
@@ -49,4 +53,6 @@ La cola es **un módulo interno**, no servicio separado. `INDEX` y `PACK` son jo
 
 ## Diseño de la demo
 
-Mismo programa: GENERAR → INDEX → BUSCAR → ELIMINAR → PACK → BUSCAR → BENCHMARK. No usar dos aplicaciones separadas para la cola. Mostrar bytes físicos, no solo mensajes de consola.
+Mismo programa: IMPORTAR → INDEX → BUSCAR → ELIMINAR → PACK → BUSCAR → BENCHMARK. No usar dos aplicaciones separadas para la cola. Mostrar bytes físicos, no solo mensajes de consola.
+
+El importador entrega un DAT sincronizado a Repositorio. En la primera carga, INDEX crea los tres archivos antes de que Manifiesto publique CURRENT. Buscador usa el índice y comprueba cada registro con CodecDat. En PACK se usa Compactador.prepararPack con el grupo real y se reconstruyen los índices sobre un segmento del nuevo DAT. El benchmark reutiliza la preparación de Repositorio en un directorio privado y descarta las salidas medidas tras verificarlas.

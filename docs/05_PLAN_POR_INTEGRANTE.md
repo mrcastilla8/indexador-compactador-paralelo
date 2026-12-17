@@ -4,9 +4,9 @@
 
 **Propietario:** `contracts/`, `app/`, `benchmark/`, `src/test/.../integration/`, documentación de arquitectura y exposición.
 
-**Entrega:** tipos compartidos versionados; CLI navegable con GENERAR, INDEX, BUSCAR, ELIMINAR, PACK, ESTADO y BENCHMARK; integración; comparación serial/paralela con mismo dataset, CSV, mediana de 3 ejecuciones, speedup/eficiencia y guion con evidencia. **No reemplazar implementación de otros integrantes.**
+**Entrega:** tipos compartidos versionados; CLI navegable con IMPORTAR, INDEX, BUSCAR, ELIMINAR, PACK, ESTADO y BENCHMARK; integración; comparación serial/paralela con mismo dataset, CSV, mediana de 3 ejecuciones, speedup/eficiencia y guion con evidencia. **No reemplazar implementación de otros integrantes.**
 
-**Tests:** ciclo completo, reproducción con semilla, tabla con H={1,2,4,8}, pruebas de límites y cierre limpio. **Depende de:** códec y motores estables. **Revisor de código:** un dueño de otro módulo.
+**Tests:** ciclo completo, reproducción por SHA-256 del XLSX, tabla con H={1,2,4,8}, pruebas de límites y cierre limpio. **Depende de:** códec y motores estables. **Revisor de código:** un dueño de otro módulo.
 
 ## Poma — índices y búsquedas (`@GabrielPGu`)
 

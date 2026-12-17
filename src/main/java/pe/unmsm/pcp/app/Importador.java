@@ -51,12 +51,12 @@ public final class Importador {
     private void importar(Path excel, Path dat, long g) throws Exception {
         long inicio = System.nanoTime();
         String sha = hash(excel);
-        Path base = dat.getParent();
+        Path base = dat.toAbsolutePath().getParent();
         Path mapa = base.resolve("origen-" + g + ".csv");
         Path reporte = base.resolve("importacion-" + g + ".txt");
+        Files.createFile(dat);
         Path tmp = Files.createTempDirectory(base, "xlsx-");
         Path offsets = tmp.resolve("offsets"), textos = tmp.resolve("textos");
-        Files.createFile(dat);
         try (var zip = new ZipFile(excel.toFile());
              var pos = new RandomAccessFile(offsets.toFile(), "rw");
              var cadenas = new RandomAccessFile(textos.toFile(), "rw");
@@ -152,6 +152,18 @@ public final class Importador {
             }
         });
         if (n[0] != 2) throw new IOException("Se requieren las dos hojas");
+        boolean[] enlaces = new boolean[2];
+        recorrer(zip,"xl/_rels/workbook.xml.rels", r -> {
+            if (!r.getLocalName().equals("Relationship")) return;
+            for (int i=0;i<2;i++) {
+                if (!("rId"+(i+1)).equals(atributo(r,"Id"))) continue;
+                if (enlaces[i] || "External".equals(atributo(r,"TargetMode"))
+                        || !("worksheets/sheet"+(i+1)+".xml").equals(atributo(r,"Target")))
+                    throw new IOException("Relación de hoja inválida");
+                enlaces[i]=true;
+            }
+        });
+        if (!enlaces[0] || !enlaces[1]) throw new IOException("Faltan relaciones de las hojas");
     }
 
     private static String atributo(XMLStreamReader r, String nombre) {

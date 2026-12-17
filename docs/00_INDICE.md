@@ -1,6 +1,6 @@
 # Índice y estado documental
 
-**Contrato base: v1.0 (15/12/2026).** Este repositorio parte de documentos y no acredita todavía un programa implementado.
+**Contrato base: v1.0 (15/12/2026).** Ver [inicio rápido](../README.md), [datos y limpieza](DATASET_ONLINE_RETAIL_II.md) y [mediciones](BENCHMARK_FINAL.md).
 
 | Documento | Función |
 |---|---|

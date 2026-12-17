@@ -16,7 +16,7 @@
 
 https://hal.science/hal-04686419v1/document
 
-Estado: **PENDIENTE DE VERIFICACIÓN DEL PDF**. No completar referencia APA ni argumentar técnicas/resultados sin disponer del texto completo. Quien prepare la exposición deberá incorporar la referencia exacta y una relación trazable entre artículo y software.
+PDF verificado directamente. Ver [guion con páginas del artículo](09_DEMO_Y_PAPER.md).
 
 ## Buenas prácticas
 

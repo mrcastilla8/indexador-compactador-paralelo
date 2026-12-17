@@ -6,7 +6,7 @@
 - Coordinación con `synchronized`, `wait()` y `notifyAll()` en una sección crítica breve. **No esperar bloqueando el monitor mientras se hace I/O pesado**; las tareas se reservan y su estado se persiste de forma coordinada.
 - Hilos explícitos `new Thread(...)` y `join()` antes de publicar resultados. Cada hilo abre y cierra su propio `RandomAccessFile`.
 - Serial = un worker con idéntico algoritmo de datos; paralelo = 2, 4 u 8 workers, sin usar dos motores con semántica distinta.
-- Control de máxima concurrencia por repositorio: 1 job mutador a la vez (`INDEX`, `PACK`, `ELIMINAR`, `GENERAR`). Búsquedas esperan mientras se modifica.
+- Control de máxima concurrencia por repositorio: 1 job mutador a la vez (`INDEX`, `PACK`, `ELIMINAR`, `IMPORTAR`). Búsquedas esperan mientras se modifica.
 - Cada tarea con offset `startOffset` inclusivo, `endOffset` exclusivo; los límites se obtienen por un recorrido RAF previo y se alinean a registros reales.
 
 ## Máquina de estados
@@ -40,3 +40,11 @@ Las tareas por `parentJobId` no pueden publicarse parcialmente. Ante fallo de cu
 - Simular error de lectura/truncado. Nada de `catch` vacío o `System.exit(0)` ante corrupción.
 - Detectar deadlocks bajo mezcla de búsquedas, ELIMINAR, INDEX y PACK: deben esperar/serializarse sin corrupción.
 - Confirmar que el programa termina limpiamente tras solicitar cierre y `join()`.
+
+## Recuperación integrada
+
+La consola conserva la última cola por repositorio. Antes de encolar sincroniza `tasks.meta` con generación DAT, generación IDX, SHA-256 del DAT de entrada, tipo y número de hilos. Un trabajo nuevo reemplaza la cola anterior después de cerrar los trabajadores. Los descriptores conservan los 64 bytes de v1.
+
+Al reiniciar, primero se recupera CURRENT. Solo una firma vigente permite abrir la cola para reintento. Si coincide, ColaTareas limpia los parciales RUNNING y los devuelve a PENDING. Si quedan pendientes se vuelve a particionar el trabajo completo con los mismos parámetros. Así se descartan incluso las salidas DONE de aquel intento. Una publicación incrementa la generación de índice y una baja cambia el hash. En ambos casos la cola anterior queda sin efecto. La cola corrupta con firma vigente bloquea la apertura y se informa el error.
+
+Una caída con todas las tareas terminadas pero antes de publicar requiere volver a pedir INDEX o PACK. Una primera carga sin CURRENT requiere repetir IMPORTAR. Las generaciones y mapas huérfanos se dejan fuera de la publicación y se eligen números libres. Mantener un solo proceso y una sola instancia de Repositorio por directorio. No retirar archivos mientras haya lectores.

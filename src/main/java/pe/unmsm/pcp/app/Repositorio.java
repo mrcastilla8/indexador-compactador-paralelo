@@ -222,7 +222,7 @@ public final class Repositorio {
             System.out.println(actual);
             try (var f=new RandomAccessFile(actual.datos(base),"r")) {
                 var c=CodecDat.leerCabecera(f);
-                System.out.printf(Locale.ROOT,"%s %d bytes %s %.3f%% eliminados%n",actual.datos(base).getName(),
+                System.out.printf(Locale.ROOT,"%s %d bytes %s %.6f%% eliminados%n",actual.datos(base).getName(),
                         f.length(),c,c.total()==0?0:100.0*c.eliminados()/c.total());
             }
             for (int t=TIPO_ID;t<=TIPO_SKU;t++) {
@@ -230,12 +230,22 @@ public final class Repositorio {
                 System.out.println(f.getName()+" "+f.length()+" bytes");
             }
             if (Files.exists(cola)) {
+                if (!Files.isRegularFile(cola,NOFOLLOW_LINKS)) throw new IOException("Cola inválida");
                 try (var f=new RandomAccessFile(cola.toFile(),"r")) {
-                    long n=(f.length()-CABECERA_COLA_BYTES)/ENTRADA_COLA_BYTES;
+                    long bytes=f.length()-CABECERA_COLA_BYTES;
+                    if (bytes<0 || bytes%ENTRADA_COLA_BYTES!=0) throw new IOException("Tamaño de cola inválido");
+                    long n=bytes/ENTRADA_COLA_BYTES;
                     System.out.println("Última cola, tareas="+n);
                     for (long i=0;i<n;i++) {
                         f.seek(CABECERA_COLA_BYTES+i*ENTRADA_COLA_BYTES+17);
-                        System.out.println("Parte "+i+" estado="+f.readUnsignedByte());
+                        String estado=switch (f.readUnsignedByte()) {
+                            case 0 -> "PENDING";
+                            case 1 -> "RUNNING";
+                            case 2 -> "DONE";
+                            case 3 -> "FAILED";
+                            default -> "INVÁLIDO";
+                        };
+                        System.out.println("Parte "+i+" estado="+estado);
                     }
                 }
             } else System.out.println("Sin cola");
