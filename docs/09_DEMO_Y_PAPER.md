@@ -1,22 +1,50 @@
-# Demostración y exposición (guion técnico previsto)
+# Guion de exposición y demostración
 
-El paper asignado por el profesor es **https://hal.science/hal-04686419v1/document**. Al preparar este kit no se pudo verificar su contenido íntegro mediante una lectura fiable, por lo que **no se le atribuyen algoritmos, autores, resultados ni cifras**. Tras obtener PDF verificable, añadir referencia bibliográfica completa y una tabla de relación método-paper-implementación con páginas reales.
+Usar un directorio nuevo. Para una exposición breve preparar de antemano la ejecución completa y sus CSV. La validación de los índices comprueba cada entrada y puede durar varios minutos. La prueba de consola permite repetir en vivo el mismo recorrido con 100 líneas extraídas del libro original.
 
-## Recorrido de demo (propuesta, sujeto a software terminado)
+## Secuencia de los cinco integrantes
 
-1. **Brickzon:** generar 100 000 registros con semilla y mostrar peso `.dat`, cabecera y `seek()` real a un registro variable.
-2. **Poma:** `INDEX()` en 1 hilo y búsqueda por ID, SKU y fecha; mostrar encabezados y los 3 `.idx` escritos.
-3. **Ángel:** ejecutar `INDEX()` con 4 workers, mostrar `tasks.queue`, estados PENDING/RUNNING/DONE y que la cola se integra al motor.
-4. **Aldana:** marcar 20% como eliminados, ejecutar `PACK`, mostrar bytes liberados, nueva generación e índices coherentes, reinicio seguro.
-5. **Marco:** comparar serial/paralelo (1, 2, 4, 8 hilos), equivalencia, CSV, speedup, eficiencia y explicar por qué el disco puede limitar la aceleración.
+1. **Marco** abre el libro sin editarlo, identifica ambas hojas y las ocho columnas. Explica que se cuentan líneas y hay 805 588 aceptadas. Ejecuta IMPORTAR, muestra los rechazos y localiza el primer ID en el mapa de origen.
+2. **Brickzon** usa ESTADO y BUSCAR_ID 1 para explicar la cabecera de 64 bytes, la longitud variable, el estado en offset + 4 y el salto al segundo registro. El primer importe resulta de 12 unidades por 6,95 GBP. El acceso por posición fija de DataIndex.java no sirve para calcular estos offsets.
+3. **Poma** muestra los tres archivos de índice y ejecuta INDEX 1. Explica las corridas en disco, la fusión externa, el límite inferior de SKU y el intervalo de fecha. Compara la lectura por ID con la de varias líneas del mismo producto.
+4. **Ángel** ejecuta INDEX 4 y ESTADO. Explica el paso de pendiente a reservada y terminada, el estado fallido, la persistencia y el cierre con join. Muestra cuatro tareas terminadas. Los trabajadores tienen RAF propios y procesan segmentos disjuntos. La cola de la práctica del profesor se tomó como referencia conceptual.
+5. **Aldana** muestra la baja de la primera línea, compara el tamaño antes y después de PACK y lee el nuevo CURRENT. Confirma la ausencia del ID 1 y el desplazamiento del ID 2 al byte 64. Explica qué ocurre si se interrumpe la publicación.
+6. **Marco** cierra con las medianas, la equivalencia de huellas y el costo de las fases secuenciales. Explica por qué conviene medir por separado INDEX y PACK.
 
-Cada integrante expone su aporte y evidencia; no narrar código que no existe. La referencia al artículo debe incorporar autores, título, año, método y páginas **solo tras lectura y verificación**.
+## Comandos en la consola
 
-## Preguntas previsibles
+```text
+IMPORTAR "online_retail_II.xlsx" 4
+ESTADO
+BUSCAR_ID 1
+BUSCAR_ID 2
+INDEX 1
+BUSCAR_SKU 85048 3
+BUSCAR_FECHA 2009-12-01 --limite 3
+INDEX 4
+ESTADO
+ELIMINAR 1
+BUSCAR_ID 1
+ESTADO
+PACK 4
+BUSCAR_ID 1
+BUSCAR_ID 2
+ESTADO
+BENCHMARK "online_retail_II.xlsx" out/exposicion
+SALIR
+```
 
-- ¿Por qué RAF? Acceso por offset de bytes sobre almacenamiento persistente; variable = leer longitud antes de avanzar.
-- ¿Por qué no cargar todo a RAM? Es requisito out-of-core; índices, temporales y resultados permanecen en disco.
-- ¿La cola paraleliza INDEX y PACK uno contra otro? No: paraleliza segmentos dentro de un job y serializa trabajos incompatibles.
-- ¿Cómo prueban equivalencia? Comparación de IDs/resultados/bytes/índices entre versión serial y paralela.
-- ¿Siempre mejora con más hilos? No; medir con HDD/SSD y reconocer contención de I/O.
-- ¿Cómo se recupera una caída? Nueva generación solo se hace visible tras actualizar `CURRENT` de forma atómica; tareas RUNNING se pueden reprogramar.
+Ajustar la ubicación del libro y elegir una carpeta de mediciones libre. Los números de generación dependen de cuántas reconstrucciones se ejecutaron. En otra terminal de solo lectura, mostrar CURRENT con Get-Content o cat cuando la aplicación esté en espera. La prueba de consola automatiza una sola reconstrucción explícita.
+
+## Artículo asignado
+
+Sharma, H. (2019). [High Performance Computing in Cloud Environment](https://hal.science/hal-04686419v1/document). *International Journal of Computer Engineering and Technology*, 10(5), 183–210. HAL registró la versión 1 el 4 de septiembre de 2024. Las páginas siguientes corresponden a la numeración impresa. El PDF añade una portada de HAL.
+
+| Páginas | Lectura del artículo | Aplicación al proyecto |
+|---|---|---|
+| 183–185 | El autor estudia arquitectura, rendimiento y optimización del cómputo de alto rendimiento en la nube. | El alcance local de nuestro proyecto limita la comparación a criterios de evaluación. |
+| 188–189 | Describe pruebas estándar y específicas de cada carga, línea base, escalabilidad y medidas de cómputo, memoria y E/S. | Tomamos el mismo motor con un trabajador como referencia y mantenemos fija la entrada. |
+| 190–191 | Compara entornos y presenta un cálculo ilustrativo de aceleración con tiempos de 100 y 10 horas. | El ejemplo explica la razón de tiempos. Aquí el cociente usa las medianas medidas para cada número de hilos. |
+| 208–209 | En sus conclusiones destaca flexibilidad y escalabilidad y advierte sobre latencia, ancho de banda, variabilidad y competencia por recursos. | La contención de E/S es una hipótesis posible. Los tiempos por sí solos no la aíslan. |
+
+El artículo no demuestra una aceleración concreta de INDEX o PACK. El formato binario, la cola persistente y la estrategia de publicación provienen de los contratos del equipo.

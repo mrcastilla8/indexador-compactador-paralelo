@@ -13,7 +13,7 @@ Código fuente bajo `src/main/java/pe/unmsm/pcp/` y pruebas ejecutables sin depe
 | `queue` | Ángel | Persistencia de `tasks.queue`, coordinación y workers |
 | `index` | Poma | Índices `.idx`, ordenamiento externo y búsquedas |
 | `pack`, `recovery` | Aldana | Compactación, generaciones, `CURRENT` y recuperación |
-| `app`, `benchmark` | Marco, en issues posteriores | CLI, integración y mediciones |
+| `app`, `benchmark` | Marco, en la aplicación | CLI, integración y mediciones |
 
 Cada integrante modifica su paquete y sus pruebas. Un cambio que afecte otro dominio se coordina mediante un PR de contrato.
 
@@ -34,7 +34,7 @@ Las siguientes entradas y salidas fijan responsabilidades, no obligan a crear un
 
 | Operación | Recibe | Produce o devuelve | Responsable y dependencia |
 |---|---|---|---|
-| `GENERAR` | Ruta, cantidad y semilla | Archivo DAT; genera registro a registro en disco | Brickzon usa `RegistroVenta` |
+| `IMPORTAR` | XLSX de Online Retail II, directorio e hilos | DAT generado fila por fila, mapa de origen e índices publicados | Marco usa CodecDat y la cola |
 | Lectura/escritura DAT | RAF propio, offset o `RegistroVenta` | Cabecera, `RegistroLeido`, siguiente offset o escritura completada | Brickzon; expone a Poma y Aldana |
 | `INDEX` | DAT, segmentos alineados y cantidad de trabajadores | Tres archivos IDX completos y ordenados | Poma lee con Brickzon; coordina tareas persistidas por Ángel |
 | `BUSCAR_ID`, `BUSCAR_SKU`, `BUSCAR_FECHA` | Índices y clave o rango | Cero o más `RegistroLeido`, entregados uno a uno | Poma usa lectura de Brickzon |
@@ -66,4 +66,4 @@ javac --release 21 -cp out -d out $(find src/test/java -name '*.java')
 java -cp out pe.unmsm.pcp.contracts.PruebaContratos
 ```
 
-La prueba confirma construcción y lectura de los tipos compartidos y constantes de tamaño. No representa una prueba del códec ni de los módulos aún no implementados.
+La prueba confirma construcción y lectura de los tipos compartidos y constantes de tamaño. La cobertura de integración se detalla en el README.

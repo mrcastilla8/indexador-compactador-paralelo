@@ -1,39 +1,77 @@
-# Indexador y compactador paralelo de archivos — Programación Concurrente y Paralela
+# Indexador y compactador paralelo de archivos
 
-**Estado inicial: documentación y contratos listos; código funcional pendiente de implementación.**
+Proyecto de Programación Concurrente y Paralela de la FISI, UNMSM. Convierte las líneas comerciales de [Online Retail II de UCI](docs/DATASET_ONLINE_RETAIL_II.md) en registros variables, permite buscarlas mediante índices persistentes y recupera espacio después de bajas lógicas. La consola y las mediciones utilizan exclusivamente datos reales.
 
-Proyecto de la FISI–UNMSM que implementará `INDEX()` y `PACK()` sobre archivos persistidos en disco, con una cola sincronizada **dentro de la aplicación**. Enfoque *out-of-core*: no cargar el conjunto completo de registros en memoria.
+## Inicio rápido
 
-## Restricciones
+Instala un JDK 21, descomprime el archivo oficial de UCI y ejecuta desde la raíz del repositorio. Se usa solo la biblioteca estándar. Reserva espacio para el libro, las generaciones anteriores, los índices y los temporales. Mantén un único proceso por repositorio.
 
-Java 21 y biblioteca estándar; `RandomAccessFile` para datos, índices y cola; `Thread` explícitos; `synchronized`, `wait()` y `notifyAll()` para coordinación. Sin SQL, frameworks, nube, servicios ni estructuras de datos masivas en RAM. Memoria de buffers de trabajo: hasta 64 KiB por trabajador; 1, 2, 4 u 8 hilos.
+### PowerShell
 
-## Equipo y dominios
+```powershell
+New-Item -ItemType Directory -Force out/classes | Out-Null
+javac --release 21 -Xlint:all -encoding UTF-8 -d out/classes (Get-ChildItem src -Recurse -Filter *.java).FullName
+$x = Join-Path $HOME 'Downloads/online+retail+ii/online_retail_II.xlsx'
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/ventas IMPORTAR "$x" 4
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/ventas
+```
 
-| Responsable | GitHub | Dominio |
-|---|---|---|
-| Marco | `@mrcastilla8` | Arquitectura y contratos, orquestación/CLI, integración y benchmark |
-| Poma | `@GabrielPGu` | Índices persistentes, ordenamiento externo y búsquedas |
-| Brickzon (correspondencia por verificar) | `@MarcosBasualdoAle` | Formato `.dat`, códec y generador reproducible |
-| Ángel | `@luisdem01` | Cola sincronizada persistente, hilos y control de concurrencia |
-| Aldana | `@davidAC322` | `PACK`, manifiesto coherente, recuperación y publicación de generaciones |
+### Linux
 
-Los cinco identificadores provienen de commits del repositorio anterior: https://github.com/mrcastilla8/expo-progra-paralela. La relación Brickzon↔MarcosBasualdoAle se infiere por descarte, **no está confirmada por el nombre de la cuenta**; verificarla antes de invitar.
+```sh
+mkdir -p out/classes
+find src -name '*.java' > out/fuentes.txt
+javac --release 21 -Xlint:all -encoding UTF-8 -d out/classes @out/fuentes.txt
+x="$HOME/Downloads/online+retail+ii/online_retail_II.xlsx"
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/ventas IMPORTAR "$x" 4
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/ventas
+```
 
-## Documentación primero
+## Consola
 
-- [Reglas para agentes](AGENTS.md)
-- [Índice de decisiones](docs/00_INDICE.md)
-- [Especificación binaria principal](docs/01_ESPECIFICACION_TECNICA_INDEX_PACK.md)
-- [Responsables y dependencias](docs/05_PLAN_POR_INTEGRANTE.md)
-- [Backlog/Issues](docs/06_BACKLOG_E_ISSUES.md)
-- [Pruebas y criterios](docs/07_PRUEBAS_Y_BENCHMARK.md)
-- [Fuentes, prácticas del profesor y paper](docs/10_FUENTES_Y_REUTILIZACION.md)
+Cada línea también puede pasarse como argumentos tras `--repo directorio`. Sin esa opción se usa `repositorio-ventas`. Las rutas con espacios van entre comillas dobles. La validación al abrir recorre los archivos y puede tardar varios minutos en el libro completo. Para consultas consecutivas conviene mantener abierta la consola.
 
-## Desarrollo previsto (no ejecutable aún)
+| Comando | Efecto |
+|---|---|
+| `IMPORTAR "archivo.xlsx" [H]` | Crea DAT, mapa, informe y tres índices en un repositorio sin CURRENT. |
+| `INDEX [H]` | Reconstruye los índices de los activos sobre el mismo DAT. |
+| `BUSCAR_ID 1` | Muestra campos, importe en GBP y offset físico. |
+| `BUSCAR_SKU 85048 5` | Cuenta coincidencias y muestra hasta cinco. Por defecto muestra 20. |
+| `BUSCAR_FECHA 2009-12-01 2009-12-02 --limite 5` | Rango inclusivo. Un día sin fin cubre ese día. Un instante como `2009-12-01T07:45:00Z` busca esa marca exacta. |
+| `ELIMINAR 1` | Cambia estado y contadores sin desplazar bytes. |
+| `PACK [H]` | Publica un DAT compacto y tres índices nuevos. |
+| `ESTADO` | Muestra generaciones, archivos, ocupación, bajas y tareas de la última cola. |
+| `BENCHMARK "archivo.xlsx" out/serie1` | Genera una serie nueva en un directorio separado. |
+| `AYUDA`, `SALIR` | Sintaxis y fin de sesión. |
 
-Código Java previsto bajo `src/main/java/pe/unmsm/pcp/` y pruebas autoejecutables sin JUnit en `src/test/java/pe/unmsm/pcp/` para respetar cero dependencias. El responsable de integración documentará comandos de compilación y ejecución **solo después** de incorporar el primer código compilable. Los ejemplos de clase son referencias, no módulos completos de este proyecto.
+H admite 1, 2, 4 u 8. El valor predeterminado es 4. El límite de consulta restringe la impresión y el total incluye todas las coincidencias activas.
 
-## Colaboración
+## Arquitectura y responsabilidades
 
-`main` protegida con PR obligatorio y cero aprobaciones requeridas; cualquier colaborador con escritura puede fusionar su propio PR. Una revisión de otro integrante es recomendada, sin ser requisito de merge. No modificar contratos binarios sin PR de decisión que documente el impacto y las posiciones de Marco y los dueños afectados.
+| Integrante | Aporte |
+|---|---|
+| Brickzon | Almacenamiento con RandomAccessFile, CodecDat, validación y bajas. El generador histórico queda disponible para pruebas previas. |
+| Poma | Ordenamiento externo, índices por ID, fecha y SKU y búsquedas binarias. |
+| Ángel | Cola persistente, partición, exclusión y trabajadores Thread con RAF propios. |
+| Aldana | Partes de PACK, concatenación, validación, publicación atómica y recuperación. |
+| Marco | Contratos, importación incremental, consola, integración, mediciones y certificación. |
+
+[Arquitectura](docs/02_ARQUITECTURA_Y_MODULOS.md) · [Formato binario](docs/01_ESPECIFICACION_TECNICA_INDEX_PACK.md) · [Reglas del proyecto](AGENTS.md)
+
+## Recuperación
+
+Al abrir, Manifiesto valida CURRENT, DAT e índices y repara contadores de bajas interrumpidas. Las generaciones huérfanas se ignoran. Si falla una publicación, se conserva el manifiesto previo. Se retienen los archivos anteriores, por lo que el tamaño del DAT vigente y el espacio ocupado por el directorio son medidas distintas. La [política de cola](docs/04_CONCURRENCIA_Y_RECUPERACION.md) explica cuándo se reconstruye un trabajo.
+
+## Pruebas y rendimiento
+
+Con la variable `x` y las clases de arriba, estos comandos sirven en ambos entornos.
+
+```sh
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaAplicacion "$x"
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaConsola "$x"
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaPlanExperimental
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/control BENCHMARK "$x" out/benchmark-v2
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaBenchmark out/benchmark-v2
+```
+
+Usa una carpeta de resultados nueva por ejecución y la misma ruta para la auditoría. El plan con semilla 20261216 separa 32 calentamientos de 96 mediciones oficiales y calcula 32 medianas. El benchmark completo puede tardar más de una hora. Consulta [pruebas](docs/07_PRUEBAS_Y_BENCHMARK.md), [metodología y resultados](docs/BENCHMARK_FINAL.md), [guion y artículo](docs/09_DEMO_Y_PAPER.md) y [evidencias](docs/11_CHECKLIST_Y_EVIDENCIAS.md).

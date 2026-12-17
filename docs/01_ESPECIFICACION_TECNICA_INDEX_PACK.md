@@ -15,9 +15,9 @@
 
 ## 2. Caso de aplicación y semántica
 
-Repositorio de **líneas de venta comerciales** con datos sintéticos reproducibles. Cada registro representa una línea de venta, identificada de forma única por `ventaLineaId` (long). Campos: fecha, cantidad, total en centavos, SKU y nombre/código descriptivo del cliente. No se requiere información personal real.
+Repositorio de **líneas comerciales de Online Retail II**. Cada línea aceptada tiene un `ventaLineaId` único, fecha, cantidad, importe en peniques GBP, SKU y código de cliente. La [política de importación](DATASET_ONLINE_RETAIL_II.md) define validaciones, procedencia y recuentos.
 
-Se ofrecen `GENERAR`, `INDEX`, `BUSCAR_ID`, `BUSCAR_SKU`, `BUSCAR_FECHA`, `ELIMINAR`, `PACK`, `ESTADO`, `BENCHMARK` y `SALIR`. La generación puede crear 100 000 y 1 000 000 de registros directamente en disco, con semilla fija configurable.
+Se ofrecen `IMPORTAR`, `INDEX`, `BUSCAR_ID`, `BUSCAR_SKU`, `BUSCAR_FECHA`, `ELIMINAR`, `PACK`, `ESTADO`, `BENCHMARK`, `AYUDA` y `SALIR`.
 
 ## 3. Formato exacto del archivo `.dat`
 
@@ -152,7 +152,7 @@ La cola contiene **descriptores de trabajos**, nunca los datos masivos. Persiste
 
 ## 8. Validación y rendimiento
 
-1. Dataset reproducible con 100 000 y 1 000 000 líneas de venta; eliminación de 20% usando IDs deterministas.
+1. Dataset reproducible con 100 000, 250 000, 500 000 y todas las líneas aceptadas. Se elimina cada quinto ID.
 2. Pruebas de `recordBytes`, límites, UTF-8, SKU 1 y 32 bytes, nombres de 1 y 255 bytes, números big-endian, EOF y cabeceras inválidas.
 3. Verificar que todas las consultas producen las mismas respuestas con 1, 2, 4 y 8 hilos; no devolver eliminados.
 4. Para `PACK`, verificar los IDs activos antes/después, cero tombstones después y que el `.dat` nuevo sea más pequeño cuando existan registros eliminados; verificar los offsets de índices.
@@ -162,10 +162,10 @@ La cola contiene **descriptores de trabajos**, nunca los datos masivos. Persiste
 
 ## 9. Fuera de alcance de la v1
 
-Base de datos, servicios distribuidos, GUI web, compresión de contenido, replicación de archivos entre máquinas, índices B-tree incrementales, inserciones online durante `INDEX` y acceso concurrente de múltiples procesos distintos a los mismos archivos. Se permiten nuevas generaciones mediante `GENERAR`/carga y búsquedas, pero no modificación incremental arbitraria mientras se ejecuta un trabajo.
+Base de datos, servicios distribuidos, GUI web, compresión de contenido, replicación de archivos entre máquinas, índices B-tree incrementales, inserciones online durante `INDEX` y acceso concurrente de múltiples procesos distintos a los mismos archivos. Se permiten nuevas generaciones mediante `IMPORTAR` y búsquedas, pero no modificación incremental arbitraria mientras se ejecuta un trabajo.
 
 ## 10. Criterio final de aceptación
 
-El sistema se considera listo cuando **genera datos en disco, INDEX produce índices persistentes correctos, BUSCAR funciona, ELIMINAR marca lógicamente, PACK recupera espacio y reconstruye índices, la cola sincroniza tareas en disco y los benchmarks seriales/paralelos son repetibles**. Todo con Java estándar, `RandomAccessFile`, `Thread` explícitos y memoria acotada.
+El sistema se considera listo cuando **importa datos en disco, INDEX produce índices persistentes correctos, BUSCAR funciona, ELIMINAR marca lógicamente, PACK recupera espacio y reconstruye índices, la cola sincroniza tareas en disco y los benchmarks seriales/paralelos son repetibles**. Todo con Java estándar, `RandomAccessFile`, `Thread` explícitos y memoria acotada.
 
 > Referencias de prácticas revisadas: `DataIndex.java`, `SynchronizedQueue.java`, `Create_RAF.java`, `SO_Tools.java` y `MultiThreading_UbiGeo_1.java` del Drive compartido. El paper HAL `hal-04686419v1` queda **pendiente de lectura verificable** antes de atribuirle métodos, conclusiones o métricas específicos.
