@@ -8,6 +8,15 @@ target/
 *.part
 *.dat
 *.idx
+*.xlsx
+*.seg
+tasks.meta
+origen-*.csv
+importacion-*.txt
+resultados.csv
+resumen.csv
+entorno.txt
+xlsx-*/
 tasks.queue
 CURRENT
 CURRENT.tmp
