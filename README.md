@@ -69,7 +69,9 @@ Con la variable `x` y las clases de arriba, estos comandos sirven en ambos entor
 ```sh
 java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaAplicacion "$x"
 java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaConsola "$x"
-java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/control BENCHMARK "$x" out/benchmark
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaPlanExperimental
+java -Xmx32m -cp out/classes pe.unmsm.pcp.app.Main --repo out/control BENCHMARK "$x" out/benchmark-v2
+java -Xmx32m -cp out/classes pe.unmsm.pcp.integration.PruebaBenchmark out/benchmark-v2
 ```
 
-Usa una carpeta de resultados nueva por ejecución. El benchmark completo puede tardar más de una hora. Consulta [pruebas](docs/07_PRUEBAS_Y_BENCHMARK.md), [metodología y resultados](docs/BENCHMARK_FINAL.md), [guion y artículo](docs/09_DEMO_Y_PAPER.md) y [evidencias](docs/11_CHECKLIST_Y_EVIDENCIAS.md).
+Usa una carpeta de resultados nueva por ejecución y la misma ruta para la auditoría. El plan con semilla 20261216 separa 32 calentamientos de 96 mediciones oficiales y calcula 32 medianas. El benchmark completo puede tardar más de una hora. Consulta [pruebas](docs/07_PRUEBAS_Y_BENCHMARK.md), [metodología y resultados](docs/BENCHMARK_FINAL.md), [guion y artículo](docs/09_DEMO_Y_PAPER.md) y [evidencias](docs/11_CHECKLIST_Y_EVIDENCIAS.md).

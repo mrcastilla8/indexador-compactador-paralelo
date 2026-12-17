@@ -18,7 +18,9 @@
 
 - Ejecutar sobre **copias equivalentes** de datos para cada configuración, especialmente PACK (no comparar con dataset ya compactado).
 - Anotar cantidad de registros, porcentaje eliminados, tamaño en bytes antes/después, SSD/HDD, CPU, RAM, SO y Java.
-- Para `INDEX` y `PACK`, calentar JVM una vez fuera del intervalo medido; realizar al menos 3 repeticiones en igualdad de condiciones.
+- Para cada operación y tamaño ejecutar una ronda de calentamiento que cubra H=1,2,4,8 y tres rondas oficiales intercaladas. Usar PlanExperimental con semilla 20261216. Las cuatro posiciones rotan y el calentamiento se registra en un archivo separado.
+- PruebaPlanExperimental comprueba reproducibilidad, precedencia, ausencia de hilos duplicados por ronda y equilibrio de posiciones y pares. PruebaBenchmark verifica el orden en ambos CSV, las tres repeticiones por configuración, los resultados y las razones recalculadas. Ejecutar ambos como indica el README.
+- El reloj cubre Repositorio.ensayo, incluida la cola, el cierre de trabajadores y la construcción de índices. La importación, la preparación de bajas, la auditoría externa y la escritura de resultados quedan fuera. Cada candidato se compara con la referencia de offsets verificada y se elimina sin sustituir CURRENT.
 - `System.nanoTime()` como reloj monotónico. Reportar mediana y resultados de cada corrida, no un solo mejor caso.
 - `T1`: tiempo serial de **igual algoritmo** usando 1 hilo; `Tp`: tiempo usando p hilos; `S(p)=T1/Tp`, `E(p)=S(p)/p`.
 - Sin promesa de aceleración: I/O aleatorio y SSD/HDD pueden limitar o empeorar la ejecución paralela. Explicar resultados desfavorables.
