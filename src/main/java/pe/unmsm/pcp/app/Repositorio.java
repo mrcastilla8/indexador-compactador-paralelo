@@ -107,6 +107,21 @@ public final class Repositorio {
     }
 
     private void construir(Manifiesto origen, boolean pack, int h, boolean primero) throws Exception {
+        Manifiesto nuevo = preparar(origen,pack,h,primero);
+        System.err.println("Validando "+nuevo);
+        nuevo.publicar(base);
+        actual=nuevo;
+        System.out.println("Publicado "+actual);
+    }
+
+    /** Solo para el repositorio privado del ensayo. Nunca publica ni cambia el origen. */
+    public Manifiesto ensayo(boolean pack, int h) throws Exception {
+        acceso.entrarMutacion();
+        try { return preparar(vigente(),pack,h,false); }
+        finally { acceso.salirMutacion(); }
+    }
+
+    private Manifiesto preparar(Manifiesto origen,boolean pack,int h,boolean primero) throws Exception {
         validarHilos(h);
         File dat = origen.datos(base);
         Files.createDirectories(tmp);
@@ -145,10 +160,7 @@ public final class Repositorio {
             if (grupo.getErrorFatal()!=null) throw new IOException(grupo.getErrorFatal());
         }
         limpiar();
-        System.err.println("Validando "+nuevo);
-        nuevo.publicar(base);
-        actual=nuevo;
-        System.out.println("Publicado "+actual);
+        return nuevo;
     }
 
     private void limpiar() throws IOException {
